@@ -11,9 +11,11 @@
     <key>CFBundleIdentifier</key>
     <string>com.nova27.launcher</string>
     <key>CFBundleVersion</key>
-    <string>7</string>
+    <string>10</string>
     <key>CFBundleShortVersionString</key>
     <string>27.0</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>Choose a photo from your library to set as your Nova 27 wallpaper.</string>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UIStatusBarHidden</key>
