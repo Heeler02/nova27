@@ -19,14 +19,16 @@ jobs:
       - name: Fix White Corners on iOS App Icon
         run: |
           python3 - << 'EOF'
+          import os
           from PIL import Image
           path = "Assets.xcassets/AppIcon.appiconset/icon_ios_1024x1024.png"
-          img = Image.open(path).convert("RGB")
-          w, h = img.size
-          inset_x, inset_y = int(w * 0.11), int(h * 0.11)
-          cropped = img.crop((inset_x, inset_y, w - inset_x, h - inset_y))
-          final = cropped.resize((1024, 1024), Image.LANCZOS)
-          final.save(path, "PNG")
+          if os.path.exists(path):
+              img = Image.open(path).convert("RGB")
+              w, h = img.size
+              inset_x, inset_y = int(w * 0.11), int(h * 0.11)
+              cropped = img.crop((inset_x, inset_y, w - inset_x, h - inset_y))
+              final = cropped.resize((1024, 1024), Image.LANCZOS)
+              final.save(path, "PNG")
           EOF
 
       - name: Generate Xcode Project
