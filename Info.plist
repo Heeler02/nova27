@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Glass27</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.glass27.launcher</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleShortVersionString</key>
+    <string>27.0</string>
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>UIStatusBarStyle</key>
+    <string>UIStatusBarStyleLightContent</string>
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>shortcuts</string>
+        <string>messages</string>
+        <string>photos-redirect</string>
+        <string>calshow</string>
+        <string>maps</string>
+        <string>music</string>
+        <string>mobilenotes</string>
+    </array>
+</dict>
+</plist>
