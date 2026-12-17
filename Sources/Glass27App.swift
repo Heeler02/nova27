@@ -16,7 +16,6 @@ struct InstalledApp: Identifiable, Codable, Equatable {
     let category: String
 }
 
-// Unsandboxed TrollStore App & Icon Reader
 final class AppScanner {
     static let shared = AppScanner()
     private var iconCache: [String: UIImage] = [:]
@@ -104,26 +103,30 @@ struct Glass27App: App {
 
 struct ContentView: View {
     @State private var isLocked = true
-    @State private var currentPage = 0 // 0 = Home Screen, 1 = App Library
+    @State private var currentPage = 0
     @State private var islandExpanded = false
     @State private var showCustomizeSheet = false
     @State private var searchText = ""
     @State private var currentTime = Date()
-    @State private var isPlayingMock = false
 
-    // iOS 27 Theme States: Default, Dark, Clear, Tinted
+    // Real Battery & Dynamic Island Live Timer States
+    @State private var batteryLevel: Int = 100
+    @State private var isCharging: Bool = false
+    @State private var islandTimerSeconds: Int = 0
+    @State private var islandTimerRunning: Bool = false
+
+    // iOS 27 Theme States
     @State private var iconTheme: HomeIconTheme = .clear
     @State private var tintHue: Double = 0.55
     @State private var tintSaturation: Double = 0.85
     @State private var darkWallpaperDim: Bool = false
 
-    // App State: allInstalledApps always keeps every app; homeApps only holds pinned Home Screen apps
     @State private var allInstalledApps: [InstalledApp] = []
     @State private var homeApps: [InstalledApp] = []
 
-    private let homeStorageKey = "Glass27_SavedHomeApps_v3"
-    private let themeStorageKey = "Glass27_IconTheme_v3"
-    private let hueStorageKey = "Glass27_TintHue_v3"
+    private let homeStorageKey = "Glass27_SavedHomeApps_v4"
+    private let themeStorageKey = "Glass27_IconTheme_v4"
+    private let hueStorageKey = "Glass27_TintHue_v4"
 
     let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -148,9 +151,14 @@ struct ContentView: View {
         }
     }
 
+    var formattedIslandTimer: String {
+        let m = islandTimerSeconds / 60
+        let s = islandTimerSeconds % 60
+        return String(format: "%d:%02d", m, s)
+    }
+
     var body: some View {
         ZStack {
-            // iOS 27 Depth Wallpaper
             LinearGradient(
                 colors: [
                     Color(red: 0.08, green: 0.18, blue: 0.36),
@@ -168,21 +176,16 @@ struct ContentView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             } else {
                 VStack(spacing: 0) {
-                    // Persistent Top Status Bar + Interactive Dynamic Island
                     topDynamicIslandBar
                         .zIndex(20)
 
-                    // Swipeable Pages: Page 0 = Home Screen, Page 1 = App Library
                     TabView(selection: $currentPage) {
-                        homeScreenPage
-                            .tag(0)
-
-                        appLibraryPage
-                            .tag(1)
+                        homeScreenPage.tag(0)
+                        appLibraryPage.tag(1)
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
 
-                    // Custom Page Indicator Dots
+                    // Page Indicator Dots
                     HStack(spacing: 8) {
                         Capsule()
                             .fill(currentPage == 0 ? Color.white : Color.white.opacity(0.35))
@@ -199,7 +202,6 @@ struct ContentView: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .padding(.bottom, 6)
 
-                    // Persistent Liquid Glass Dock
                     floatingDock
                 }
                 .onTapGesture {
@@ -212,160 +214,197 @@ struct ContentView: View {
             }
         }
         .onAppear {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            updateBattery()
             allInstalledApps = AppScanner.shared.getAllInstalledApps()
             loadState()
         }
-        .onReceive(timer) { currentTime = $0 }
+        .onReceive(timer) { now in
+            currentTime = now
+            updateBattery()
+            if islandTimerRunning && islandTimerSeconds > 0 {
+                islandTimerSeconds -= 1
+                if islandTimerSeconds == 0 {
+                    islandTimerRunning = false
+                }
+            }
+        }
         .sheet(isPresented: $showCustomizeSheet) {
             customizeDrawer
         }
     }
 
-    // MARK: - Dynamic Island
+    func updateBattery() {
+        let raw = UIDevice.current.batteryLevel
+        if raw >= 0 {
+            batteryLevel = Int(raw * 100)
+        }
+        let state = UIDevice.current.batteryState
+        isCharging = (state == .charging || state == .full)
+    }
+
+    // MARK: - iOS 27 Dynamic Island
     var topDynamicIslandBar: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top) {
-                Text(currentTime, style: .time)
-                    .font(.caption.bold())
-                    .frame(width: 56, alignment: .leading)
-                    .padding(.top, 8)
+        HStack(alignment: .top) {
+            Text(currentTime, style: .time)
+                .font(.caption.bold())
+                .frame(width: 54, alignment: .leading)
+                .padding(.top, 8)
 
-                Spacer()
+            Spacer()
 
-                // Interactive Dynamic Island Pill
-                Button {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
-                        islandExpanded.toggle()
-                    }
-                } label: {
-                    VStack(spacing: 12) {
-                        if !islandExpanded {
-                            // Compact Pill
-                            HStack(spacing: 10) {
+            Button {
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.76)) {
+                    islandExpanded.toggle()
+                }
+            } label: {
+                VStack(spacing: 12) {
+                    if !islandExpanded {
+                        // Compact Pill (Shows Live Timer OR Charging OR Glass Status)
+                        HStack(spacing: 8) {
+                            if islandTimerSeconds > 0 {
+                                Image(systemName: "timer")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.orange)
+                                Spacer()
+                                Text(formattedIslandTimer)
+                                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.orange)
+                            } else if isCharging {
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.green)
+                                Spacer()
+                                Text("\(batteryLevel)%")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.green)
+                            } else {
                                 Image(systemName: "sparkles")
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundColor(iconTheme == .tinted ? activeTintColor : .cyan)
+                                Spacer()
+                                Text(iconTheme.rawValue)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.85))
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(width: islandTimerSeconds > 0 ? 142 : 126, height: 32)
+                    } else {
+                        // Expanded Dynamic Island Live Activity
+                        VStack(spacing: 14) {
+                            HStack(spacing: 12) {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [isCharging ? .green : (iconTheme == .tinted ? activeTintColor : .cyan), .indigo],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .frame(width: 44, height: 44)
+                                    .overlay(
+                                        Image(systemName: isCharging ? "bolt.fill" : "applelogo")
+                                            .foregroundColor(.white)
+                                    )
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(islandTimerSeconds > 0 ? "Timer • \(formattedIslandTimer)" : "iOS 27 • \(batteryLevel)% Battery")
+                                        .font(.subheadline.bold())
+                                        .foregroundColor(.white)
+                                    Text(isCharging ? "Charging • \(allInstalledApps.count) Apps Ready" : "\(allInstalledApps.count) Apps • \(iconTheme.rawValue) Mode")
+                                        .font(.caption2)
+                                        .foregroundColor(.white.opacity(0.65))
+                                }
 
                                 Spacer()
 
-                                // Live Mini Equalizer Bars
-                                HStack(spacing: 2) {
-                                    ForEach(0..<4, id: \.self) { idx in
-                                        RoundedRectangle(cornerRadius: 1.5)
-                                            .fill(iconTheme == .tinted ? activeTintColor : .cyan)
-                                            .frame(width: 2.5, height: isPlayingMock ? CGFloat([8, 13, 6, 11][idx]) : 5)
+                                // Quick 1-Min Timer Toggle inside Island
+                                Button {
+                                    if islandTimerSeconds == 0 {
+                                        islandTimerSeconds = 60
+                                        islandTimerRunning = true
+                                    } else {
+                                        islandTimerRunning.toggle()
                                     }
+                                } label: {
+                                    Image(systemName: islandTimerRunning ? "pause.circle.fill" : "timer.circle.fill")
+                                        .font(.title2)
+                                        .foregroundColor(.orange)
                                 }
                             }
-                            .padding(.horizontal, 12)
-                            .frame(width: 126, height: 32)
-                        } else {
-                            // Expanded Dynamic Island Live Activity
-                            VStack(spacing: 14) {
-                                HStack(spacing: 12) {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [iconTheme == .tinted ? activeTintColor : .cyan, .indigo],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            )
-                                        )
-                                        .frame(width: 44, height: 44)
-                                        .overlay(Image(systemName: "applelogo").foregroundColor(.white))
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("iOS 27 Glass Engine")
-                                            .font(.subheadline.bold())
-                                            .foregroundColor(.white)
-                                        Text("\(allInstalledApps.count) Apps Indexed • \(iconTheme.rawValue)")
-                                            .font(.caption2)
-                                            .foregroundColor(.white.opacity(0.65))
-                                    }
-
-                                    Spacer()
-
-                                    Button {
-                                        isPlayingMock.toggle()
-                                    } label: {
-                                        Image(systemName: isPlayingMock ? "pause.fill" : "play.fill")
-                                            .font(.title3)
-                                            .foregroundColor(.white)
-                                    }
+                            HStack(spacing: 10) {
+                                Button {
+                                    islandExpanded = false
+                                    showCustomizeSheet = true
+                                } label: {
+                                    Label("Style", systemImage: "paintbrush.fill")
+                                        .font(.caption.bold())
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(Color.white.opacity(0.14), in: Capsule())
                                 }
 
-                                // Quick Actions inside Dynamic Island
-                                HStack(spacing: 10) {
-                                    Button {
-                                        islandExpanded = false
-                                        showCustomizeSheet = true
-                                    } label: {
-                                        Label("Style", systemImage: "paintbrush.fill")
-                                            .font(.caption.bold())
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 8)
-                                            .background(Color.white.opacity(0.14), in: Capsule())
-                                    }
-
-                                    Button {
-                                        islandExpanded = false
-                                        withAnimation { currentPage = currentPage == 0 ? 1 : 0 }
-                                    } label: {
-                                        Label(currentPage == 0 ? "Library" : "Home", systemImage: "square.grid.2x2")
-                                            .font(.caption.bold())
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 8)
-                                            .background(Color.white.opacity(0.14), in: Capsule())
-                                    }
-
-                                    Button {
-                                        islandExpanded = false
-                                        withAnimation { isLocked = true }
-                                    } label: {
-                                        Image(systemName: "lock.fill")
-                                            .font(.caption.bold())
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 8)
-                                            .background(Color.white.opacity(0.14), in: Capsule())
-                                    }
+                                Button {
+                                    islandExpanded = false
+                                    withAnimation { currentPage = currentPage == 0 ? 1 : 0 }
+                                } label: {
+                                    Label(currentPage == 0 ? "Library" : "Home", systemImage: "square.grid.2x2")
+                                        .font(.caption.bold())
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(Color.white.opacity(0.14), in: Capsule())
                                 }
-                                .foregroundColor(.white)
+
+                                Button {
+                                    islandExpanded = false
+                                    withAnimation { isLocked = true }
+                                } label: {
+                                    Image(systemName: "lock.fill")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.white.opacity(0.14), in: Capsule())
+                                }
                             }
-                            .padding(16)
-                            .frame(width: 340)
+                            .foregroundColor(.white)
                         }
+                        .padding(16)
+                        .frame(width: 340)
                     }
-                    .background(Color.black)
-                    .clipShape(RoundedRectangle(cornerRadius: islandExpanded ? 34 : 20, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: islandExpanded ? 34 : 20, style: .continuous)
-                            .stroke(
-                                LinearGradient(
-                                    colors: [.white.opacity(0.38), .white.opacity(0.08), .white.opacity(0.22)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 1
-                            )
-                    )
-                    .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
                 }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                HStack(spacing: 4) {
-                    Image(systemName: "wifi")
-                    Image(systemName: "battery.100")
-                }
-                .font(.caption2.bold())
-                .frame(width: 56, alignment: .trailing)
-                .padding(.top, 8)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: islandExpanded ? 34 : 20, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: islandExpanded ? 34 : 20, style: .continuous)
+                        .stroke(
+                            LinearGradient(
+                                colors: [.white.opacity(0.42), .white.opacity(0.08), .white.opacity(0.24)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            HStack(spacing: 4) {
+                Image(systemName: "wifi")
+                Text("\(batteryLevel)%")
+            }
+            .font(.caption2.bold())
+            .foregroundColor(isCharging ? .green : .white)
+            .frame(width: 54, alignment: .trailing)
+            .padding(.top, 8)
         }
+        .padding(.horizontal, 18)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 
     // MARK: - Lock Screen
@@ -400,10 +439,9 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Page 0: Home Screen
+    // MARK: - Home Screen (Page 0)
     var homeScreenPage: some View {
         VStack(spacing: 16) {
-            // Liquid Glass Header Widget
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("iOS 27 • \(iconTheme.rawValue.uppercased())")
@@ -437,7 +475,6 @@ struct ContentView: View {
             )
             .padding(.horizontal)
 
-            // Pinned Home Screen App Grid
             ScrollView {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 20) {
                     ForEach(homeApps) { app in
@@ -475,7 +512,6 @@ struct ContentView: View {
                         }
                     }
 
-                    // "+" Tile jumps straight to App Library to add apps
                     Button {
                         withAnimation { currentPage = 1 }
                     } label: {
@@ -500,10 +536,9 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Page 1: App Library (Shows ALL Installed Apps even when removed from Home)
+    // MARK: - App Library (Page 1)
     var appLibraryPage: some View {
         VStack(spacing: 14) {
-            // Glass Search Bar
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(.white.opacity(0.75))
@@ -525,7 +560,6 @@ struct ContentView: View {
 
             ScrollView {
                 if searchText.isEmpty {
-                    // Categorized iOS App Library Folders
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
                         ForEach(groupedCategories, id: \.0) { category, apps in
                             VStack(alignment: .leading, spacing: 8) {
@@ -563,7 +597,6 @@ struct ContentView: View {
                     .padding(.horizontal)
                 }
 
-                // Full Alphabetical List of All Installed Apps (Add/Remove to Home Screen)
                 VStack(alignment: .leading, spacing: 10) {
                     Text(searchText.isEmpty ? "All Installed Apps" : "Search Results")
                         .font(.subheadline.bold())
@@ -599,7 +632,6 @@ struct ContentView: View {
 
                             Spacer()
 
-                            // One-tap Add to Home / Remove from Home toggle
                             Button {
                                 withAnimation {
                                     if isOnHome {
@@ -643,7 +675,6 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Floating Dock & Helpers
     var floatingDock: some View {
         HStack(spacing: 24) {
             dockTile(bundleID: "com.apple.mobilephone", name: "Phone")
@@ -799,7 +830,6 @@ struct ContentView: View {
     }
 }
 
-// Renders any installed app's icon in Default, Dark, Clear (Liquid Glass), or Tinted mode
 struct ThemedAppIcon: View {
     let bundleID: String
     let fallbackName: String
