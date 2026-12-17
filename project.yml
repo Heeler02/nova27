@@ -9,6 +9,8 @@ targets:
     sources: [Sources]
     info:
       path: Info.plist
+    entitlements:
+      path: entitlements.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.glass27.launcher
