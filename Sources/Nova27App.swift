@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 
 enum HomeIconTheme: String, CaseIterable, Codable {
     case standard = "Default"
@@ -16,9 +18,14 @@ struct InstalledApp: Identifiable, Codable, Equatable {
     let category: String
 }
 
-final class AppScanner {
+final class AppScanner: ObservableObject {
     static let shared = AppScanner()
     private var iconCache: [String: UIImage] = [:]
+    private var darkGlyphCache: [String: UIImage] = [:]
+    private var appStoreFetchInProgress = Set<String>()
+    private let ciContext = CIContext()
+
+    @Published var iconRefreshTrigger = UUID()
 
     func getAllInstalledApps() -> [InstalledApp] {
         guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
@@ -81,6 +88,7 @@ final class AppScanner {
             ("Notes", "com.apple.mobilenotes", true),
             ("Phone", "com.apple.mobilephone", true),
             ("Photos", "com.apple.mobileslideshow", true),
+            ("Rec Room", "com.againstgravity.recroom", false),
             ("Safari", "com.apple.mobilesafari", true),
             ("Settings", "com.apple.Preferences", true),
             ("Shortcuts", "com.apple.shortcuts", true),
@@ -96,7 +104,7 @@ final class AppScanner {
         if lower.contains("sms") || lower.contains("mail") || lower.contains("safari") || lower.contains("discord") || lower.contains("instagram") || lower.contains("twitter") || lower.contains("whatsapp") || lower.contains("reddit") || lower.contains("snapchat") || lower.contains("tiktok") || lower.contains("facetime") {
             return "Social & Web"
         }
-        if lower.contains("camera") || lower.contains("photo") || lower.contains("music") || lower.contains("youtube") || lower.contains("spotify") || lower.contains("tv") || lower.contains("podcast") || lower.contains("netflix") || lower.contains("game") || lower.contains("roblox") {
+        if lower.contains("camera") || lower.contains("photo") || lower.contains("music") || lower.contains("youtube") || lower.contains("spotify") || lower.contains("tv") || lower.contains("podcast") || lower.contains("netflix") || lower.contains("game") || lower.contains("roblox") || lower.contains("recroom") {
             return "Media & Games"
         }
         if isSystem {
@@ -108,17 +116,67 @@ final class AppScanner {
     func getRealIcon(for bundleID: String) -> UIImage? {
         if let cached = iconCache[bundleID] { return cached }
 
+        // 1. Pull on-device installed icon via TrollStore private selector
         let selector = NSSelectorFromString("_applicationIconImageForBundleIdentifier:format:scale:")
-        guard UIImage.responds(to: selector) else { return nil }
-
-        typealias IconMethod = @convention(c) (AnyClass, Selector, NSString, Int32, CGFloat) -> UIImage?
-        let imp = UIImage.method(for: selector)
-        let method = unsafeBitCast(imp, to: IconMethod.self)
-        if let img = method(UIImage.self, selector, bundleID as NSString, 2, UIScreen.main.scale) {
-            iconCache[bundleID] = img
-            return img
+        if UIImage.responds(to: selector) {
+            typealias IconMethod = @convention(c) (AnyClass, Selector, NSString, Int32, CGFloat) -> UIImage?
+            let imp = UIImage.method(for: selector)
+            let method = unsafeBitCast(imp, to: IconMethod.self)
+            if let img = method(UIImage.self, selector, bundleID as NSString, 2, UIScreen.main.scale) {
+                iconCache[bundleID] = img
+                return img
+            }
         }
+
+        // 2. Fallback: Fetch high-res icon directly from Apple's iTunes App Store API
+        fetchFromAppleAppStore(bundleID: bundleID)
         return nil
+    }
+
+    private func fetchFromAppleAppStore(bundleID: String) {
+        guard !bundleID.hasPrefix("com.apple."),
+              !appStoreFetchInProgress.contains(bundleID),
+              let lookupURL = URL(string: "https://apple.com") else { return }
+
+        appStoreFetchInProgress.insert(bundleID)
+
+        URLSession.shared.dataTask(with: lookupURL) { [weak self] data, _, _ in
+            guard let self = self,
+                  let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let results = json["results"] as? [[String: Any]],
+                  let first = results.first,
+                  let artStr = (first["artworkUrl512"] as? String) ?? (first["artworkUrl100"] as? String),
+                  let artURL = URL(string: artStr) else { return }
+
+            URLSession.shared.dataTask(with: artURL) { imgData, _, _ in
+                guard let imgData = imgData, let downloaded = UIImage(data: imgData) else { return }
+                DispatchQueue.main.async {
+                    self.iconCache[bundleID] = downloaded
+                    self.darkGlyphCache.removeValue(forKey: bundleID)
+                    self.iconRefreshTrigger = UUID()
+                }
+            }.resume()
+        }.resume()
+    }
+
+    func getDarkGlassyGlyph(for bundleID: String) -> UIImage? {
+        if let cached = darkGlyphCache[bundleID] { return cached }
+        guard let raw = getRealIcon(for: bundleID), let ciInput = CIImage(image: raw) else { return nil }
+
+        let colorFilter = CIFilter.colorControls()
+        colorFilter.inputImage = ciInput
+        colorFilter.saturation = 1.65
+        colorFilter.contrast = 1.65
+        colorFilter.brightness = -0.22
+
+        guard let output = colorFilter.outputImage,
+              let cgImg = ciContext.createCGImage(output, from: output.extent) else {
+            return raw
+        }
+        let processed = UIImage(cgImage: cgImg, scale: raw.scale, orientation: raw.imageOrientation)
+        darkGlyphCache[bundleID] = processed
+        return processed
     }
 
     func launch(bundleID: String) {
@@ -145,32 +203,45 @@ struct Nova27App: App {
 }
 
 struct ContentView: View {
+    @ObservedObject private var scanner = AppScanner.shared
+
     @State private var isLocked = true
     @State private var unlockDragOffset: CGFloat = 0
     @State private var currentPage = 1 // 0 = Widgets, 1 = Home Screen, 2 = App Library
     @State private var islandExpanded = false
+    @State private var showControlCenter = false
     @State private var showCustomizeSheet = false
     @State private var searchText = ""
     @State private var currentTime = Date()
 
+    // Hardware & Control Center States
     @State private var batteryLevel: Int = 100
     @State private var isCharging: Bool = false
     @State private var islandTimerSeconds: Int = 0
     @State private var islandTimerRunning: Bool = false
+    @State private var ccAirplane = false
+    @State private var ccWifi = true
+    @State private var ccBluetooth = true
+    @State private var ccCellular = true
+    @State private var ccRotationLock = false
+    @State private var ccFocusMode = false
+    @State private var ccBrightness: Double = Double(UIScreen.main.brightness)
+    @State private var ccVolume: Double = 0.7
 
-    @State private var iconTheme: HomeIconTheme = .standard
+    // iOS 27 Theme States
+    @State private var iconTheme: HomeIconTheme = .dark
     @State private var useiOS27Redesigns: Bool = true
-    @State private var tintHue: Double = 0.55
-    @State private var tintSaturation: Double = 0.85
+    @State private var tintHue: Double = 0.08
+    @State private var tintSaturation: Double = 0.90
     @State private var darkWallpaperDim: Bool = false
 
     @State private var allInstalledApps: [InstalledApp] = []
     @State private var homeApps: [InstalledApp] = []
 
-    private let homeStorageKey = "Nova27_SavedHomeApps_v6"
-    private let themeStorageKey = "Nova27_IconTheme_v6"
-    private let hueStorageKey = "Nova27_TintHue_v6"
-    private let redesignStorageKey = "Nova27_Use27Icons_v6"
+    private let homeStorageKey = "Nova27_SavedHomeApps_v9"
+    private let themeStorageKey = "Nova27_IconTheme_v9"
+    private let hueStorageKey = "Nova27_TintHue_v9"
+    private let redesignStorageKey = "Nova27_Use27Icons_v9"
 
     let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -231,7 +302,6 @@ struct ContentView: View {
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
 
-                    // 3-Page Indicator
                     HStack(spacing: 8) {
                         Image(systemName: "rectangle.grid.1x2.fill")
                             .font(.system(size: 9))
@@ -255,6 +325,9 @@ struct ContentView: View {
 
                     floatingDock
                 }
+                .blur(radius: showControlCenter ? 14 : 0)
+                .scaleEffect(showControlCenter ? 0.94 : 1.0)
+                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: showControlCenter)
                 .onTapGesture {
                     if islandExpanded {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
@@ -263,7 +336,14 @@ struct ContentView: View {
                     }
                 }
             }
+
+            if showControlCenter {
+                controlCenterOverlay
+                    .transition(.opacity.combined(with: .scale(scale: 1.05)))
+                    .zIndex(50)
+            }
         }
+        .id(scanner.iconRefreshTrigger)
         .onAppear {
             UIDevice.current.isBatteryMonitoringEnabled = true
             updateBattery()
@@ -298,12 +378,12 @@ struct ContentView: View {
         isCharging = (state == .charging || state == .full)
     }
 
-    // MARK: - Dynamic Island
+    // MARK: - Top Bar + Dynamic Island + Control Center Trigger
     var topDynamicIslandBar: some View {
         HStack(alignment: .top) {
             Text(currentTime, style: .time)
                 .font(.system(size: 14, weight: .semibold))
-                .frame(width: 64, alignment: .leading)
+                .frame(width: 68, alignment: .leading)
                 .padding(.top, 6)
 
             Spacer()
@@ -400,9 +480,9 @@ struct ContentView: View {
 
                                 Button {
                                     islandExpanded = false
-                                    withAnimation { currentPage = (currentPage == 2 ? 1 : 2) }
+                                    showControlCenter = true
                                 } label: {
-                                    Label(currentPage == 2 ? "Home" : "Library", systemImage: "square.grid.2x2")
+                                    Label("Controls", systemImage: "switch.2")
                                         .font(.caption.bold())
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 8)
@@ -434,18 +514,265 @@ struct ContentView: View {
 
             Spacer()
 
-            HStack(spacing: 5) {
-                Image(systemName: "wifi")
-                Image(systemName: isCharging ? "battery.100.bolt" : "battery.100")
+            Button {
+                islandExpanded = false
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    showControlCenter = true
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: ccWifi ? "wifi" : "wifi.slash")
+                    Image(systemName: isCharging ? "battery.100.bolt" : "battery.100")
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(isCharging ? .green : .white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.10), in: Capsule())
             }
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundColor(isCharging ? .green : .white)
-            .frame(width: 64, alignment: .trailing)
-            .padding(.top, 6)
+            .frame(width: 68, alignment: .trailing)
+            .padding(.top, 2)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 10)
+        .gesture(
+            DragGesture()
+                .onEnded { value in
+                    if value.translation.height > 40 {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            showControlCenter = true
+                        }
+                    }
+                }
+        )
+    }
+
+    // MARK: - iOS 27 Control Center Overlay
+    var controlCenterOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        showControlCenter = false
+                    }
+                }
+
+            VStack(spacing: 18) {
+                HStack {
+                    Text("Control Center")
+                        .font(.headline)
+                        .foregroundColor(.white.opacity(0.9))
+                    Spacer()
+                    Button {
+                        withAnimation { showControlCenter = false }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title2)
+                            .foregroundColor(.white.opacity(0.75))
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 18)
+
+                HStack(spacing: 16) {
+                    VStack(spacing: 14) {
+                        HStack(spacing: 14) {
+                            ccCircleToggle(icon: "airplane", active: $ccAirplane, activeColor: .orange)
+                            ccCircleToggle(icon: "antenna.radiowaves.left.and.right", active: $ccCellular, activeColor: .green)
+                        }
+                        HStack(spacing: 14) {
+                            ccCircleToggle(icon: "wifi", active: $ccWifi, activeColor: .blue)
+                            ccCircleToggle(icon: "wave.3.right", active: $ccBluetooth, activeColor: .blue)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, height: 155)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Image(systemName: "music.note")
+                                .font(.caption.bold())
+                                .padding(8)
+                                .background(Color.pink.opacity(0.3), in: Circle())
+                            Spacer()
+                            Image(systemName: "airplayaudio")
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.65))
+                        }
+
+                        Spacer()
+
+                        Text("Not Playing")
+                            .font(.subheadline.bold())
+                        Text("Apple Music")
+                            .font(.caption2)
+                            .foregroundColor(.white.opacity(0.6))
+
+                        HStack(spacing: 20) {
+                            Image(systemName: "backward.fill")
+                            Button {
+                                AppScanner.shared.launch(bundleID: "com.apple.Music")
+                            } label: {
+                                Image(systemName: "play.fill")
+                            }
+                            Image(systemName: "forward.fill")
+                        }
+                        .font(.body)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 2)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, height: 155)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                }
+                .padding(.horizontal, 20)
+
+                HStack(spacing: 16) {
+                    VStack(spacing: 14) {
+                        HStack(spacing: 14) {
+                            ccCircleToggle(icon: "lock.rotation", active: $ccRotationLock, activeColor: .red)
+                            Button {
+                                showControlCenter = false
+                                showCustomizeSheet = true
+                            } label: {
+                                Image(systemName: "paintbrush.fill")
+                                    .font(.title3)
+                                    .foregroundColor(.white)
+                                    .frame(width: 54, height: 54)
+                                    .background(Color.white.opacity(0.16), in: Circle())
+                            }
+                        }
+
+                        Button {
+                            ccFocusMode.toggle()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "moon.fill")
+                                    .font(.subheadline)
+                                    .foregroundColor(ccFocusMode ? .indigo : .white)
+                                    .frame(width: 34, height: 34)
+                                    .background(ccFocusMode ? Color.white : Color.white.opacity(0.16), in: Circle())
+
+                                Text(ccFocusMode ? "Do Not Disturb" : "Focus")
+                                    .font(.caption.bold())
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 54)
+                            .background(ccFocusMode ? Color.indigo.opacity(0.55) : Color.white.opacity(0.12), in: Capsule())
+                        }
+                        .foregroundColor(.white)
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    HStack(spacing: 14) {
+                        verticalCCSlider(value: $ccBrightness, icon: "sun.max.fill") { newVal in
+                            UIScreen.main.brightness = CGFloat(newVal)
+                        }
+
+                        verticalCCSlider(value: $ccVolume, icon: "speaker.wave.2.fill") { _ in }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, 20)
+
+                HStack(spacing: 16) {
+                    ccQuickAppButton(icon: "camera.fill", bundleID: "com.apple.camera")
+                    ccQuickAppButton(icon: "timer", bundleID: "com.apple.mobiletimer")
+                    ccQuickAppButton(icon: "gearshape.fill", bundleID: "com.apple.Preferences")
+
+                    Button {
+                        showControlCenter = false
+                        withAnimation { isLocked = true }
+                    } label: {
+                        Image(systemName: "lock.fill")
+                            .font(.title3)
+                            .foregroundColor(.white)
+                            .frame(width: 62, height: 62)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                }
+                .padding(.top, 4)
+
+                Spacer()
+
+                Capsule()
+                    .fill(Color.white.opacity(0.6))
+                    .frame(width: 120, height: 5)
+                    .padding(.bottom, 14)
+            }
+        }
+        .gesture(
+            DragGesture()
+                .onEnded { value in
+                    if value.translation.height < -40 {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            showControlCenter = false
+                        }
+                    }
+                }
+        )
+    }
+
+    func ccCircleToggle(icon: String, active: Binding<Bool>, activeColor: Color) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                active.wrappedValue.toggle()
+            }
+        } label: {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundColor(.white)
+                .frame(width: 54, height: 54)
+                .background(active.wrappedValue ? activeColor : Color.white.opacity(0.16), in: Circle())
+        }
+    }
+
+    func ccQuickAppButton(icon: String, bundleID: String) -> some View {
+        Button {
+            showControlCenter = false
+            AppScanner.shared.launch(bundleID: bundleID)
+        } label: {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundColor(.white)
+                .frame(width: 62, height: 62)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+    }
+
+    func verticalCCSlider(value: Binding<Double>, icon: String, onChange: @escaping (Double) -> Void) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(.ultraThinMaterial)
+
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(Color.white.opacity(0.88))
+                    .frame(height: max(36, geo.size.height * CGFloat(value.wrappedValue)))
+
+                Image(systemName: icon)
+                    .font(.body.bold())
+                    .foregroundColor(value.wrappedValue > 0.25 ? .black.opacity(0.75) : .white)
+                    .padding(.bottom, 16)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        let progress = 1.0 - Double(drag.location.y / geo.size.height)
+                        let clamped = min(max(progress, 0.05), 1.0)
+                        value.wrappedValue = clamped
+                        onChange(clamped)
+                    }
+            )
+        }
+        .frame(height: 145)
     }
 
     // MARK: - Slide Up to Unlock Lock Screen
@@ -823,7 +1150,7 @@ struct ContentView: View {
                     .font(.title2)
                     .foregroundColor(iconTheme == .tinted ? activeTintColor : .white)
                     .frame(width: 54, height: 54)
-                    .background(iconTheme == .dark ? Color.black.opacity(0.75) : Color.white.opacity(0.14))
+                    .background(iconTheme == .dark ? Color.black.opacity(0.68) : Color.white.opacity(0.14))
                     .background(.ultraThinMaterial)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
@@ -839,7 +1166,7 @@ struct ContentView: View {
     var widgetBackground: some View {
         switch iconTheme {
         case .dark:
-            Color.black.opacity(0.68).background(.ultraThinMaterial)
+            Color.black.opacity(0.62).background(.ultraThinMaterial)
         case .clear:
             Color.white.opacity(0.10).background(.ultraThinMaterial)
         case .tinted:
@@ -973,58 +1300,61 @@ struct ContentView: View {
     }
 }
 
-// MARK: - iOS 27 Redesigned Apple Icon Definitions
+// MARK: - iOS 27 Redesigned Apple & Popular Dark Glass Glyphs
 struct iOS27IconSpec {
     let symbol: String
     let topColor: Color
     let bottomColor: Color
+    let darkNeonColor: Color
     let symbolColor: Color
 }
 
 func getiOS27Spec(for bundleID: String) -> iOS27IconSpec? {
     switch bundleID {
     case "com.apple.camera":
-        return iOS27IconSpec(symbol: "camera.aperture", topColor: Color(red: 0.25, green: 0.27, blue: 0.32), bottomColor: Color(red: 0.10, green: 0.11, blue: 0.14), symbolColor: .white)
+        return iOS27IconSpec(symbol: "camera.aperture", topColor: Color(red: 0.25, green: 0.27, blue: 0.32), bottomColor: Color(red: 0.10, green: 0.11, blue: 0.14), darkNeonColor: .cyan, symbolColor: .white)
     case "com.apple.mobileslideshow":
-        return iOS27IconSpec(symbol: "camera.macro", topColor: Color(red: 0.96, green: 0.97, blue: 1.0), bottomColor: Color(red: 0.82, green: 0.88, blue: 0.98), symbolColor: Color(red: 0.95, green: 0.32, blue: 0.55))
+        return iOS27IconSpec(symbol: "camera.macro", topColor: Color(red: 0.96, green: 0.97, blue: 1.0), bottomColor: Color(red: 0.82, green: 0.88, blue: 0.98), darkNeonColor: Color(red: 1.0, green: 0.36, blue: 0.62), symbolColor: Color(red: 0.95, green: 0.32, blue: 0.55))
     case "com.apple.Preferences":
-        return iOS27IconSpec(symbol: "gearshape.2.fill", topColor: Color(red: 0.48, green: 0.52, blue: 0.58), bottomColor: Color(red: 0.22, green: 0.24, blue: 0.28), symbolColor: .white)
+        return iOS27IconSpec(symbol: "gearshape.2.fill", topColor: Color(red: 0.48, green: 0.52, blue: 0.58), bottomColor: Color(red: 0.22, green: 0.24, blue: 0.28), darkNeonColor: Color(red: 0.72, green: 0.78, blue: 0.86), symbolColor: .white)
     case "com.apple.mobilesafari":
-        return iOS27IconSpec(symbol: "safari.fill", topColor: Color(red: 0.15, green: 0.72, blue: 0.98), bottomColor: Color(red: 0.08, green: 0.36, blue: 0.88), symbolColor: .white)
+        return iOS27IconSpec(symbol: "safari.fill", topColor: Color(red: 0.15, green: 0.72, blue: 0.98), bottomColor: Color(red: 0.08, green: 0.36, blue: 0.88), darkNeonColor: Color(red: 0.22, green: 0.76, blue: 1.0), symbolColor: .white)
     case "com.apple.MobileSMS":
-        return iOS27IconSpec(symbol: "bubble.left.and.bubble.right.fill", topColor: Color(red: 0.24, green: 0.92, blue: 0.48), bottomColor: Color(red: 0.08, green: 0.68, blue: 0.30), symbolColor: .white)
+        return iOS27IconSpec(symbol: "bubble.left.and.bubble.right.fill", topColor: Color(red: 0.24, green: 0.92, blue: 0.48), bottomColor: Color(red: 0.08, green: 0.68, blue: 0.30), darkNeonColor: Color(red: 0.26, green: 0.96, blue: 0.50), symbolColor: .white)
     case "com.apple.mobilephone":
-        return iOS27IconSpec(symbol: "phone.fill", topColor: Color(red: 0.22, green: 0.90, blue: 0.45), bottomColor: Color(red: 0.07, green: 0.65, blue: 0.28), symbolColor: .white)
+        return iOS27IconSpec(symbol: "phone.fill", topColor: Color(red: 0.22, green: 0.90, blue: 0.45), bottomColor: Color(red: 0.07, green: 0.65, blue: 0.28), darkNeonColor: Color(red: 0.26, green: 0.96, blue: 0.50), symbolColor: .white)
     case "com.apple.Music":
-        return iOS27IconSpec(symbol: "music.note", topColor: Color(red: 0.98, green: 0.28, blue: 0.45), bottomColor: Color(red: 0.85, green: 0.10, blue: 0.30), symbolColor: .white)
+        return iOS27IconSpec(symbol: "music.note", topColor: Color(red: 0.98, green: 0.28, blue: 0.45), bottomColor: Color(red: 0.85, green: 0.10, blue: 0.30), darkNeonColor: Color(red: 1.0, green: 0.30, blue: 0.48), symbolColor: .white)
     case "com.apple.Maps":
-        return iOS27IconSpec(symbol: "location.north.circle.fill", topColor: Color(red: 0.22, green: 0.82, blue: 0.58), bottomColor: Color(red: 0.12, green: 0.52, blue: 0.88), symbolColor: .white)
+        return iOS27IconSpec(symbol: "location.north.circle.fill", topColor: Color(red: 0.22, green: 0.82, blue: 0.58), bottomColor: Color(red: 0.12, green: 0.52, blue: 0.88), darkNeonColor: Color(red: 0.28, green: 0.88, blue: 0.65), symbolColor: .white)
     case "com.apple.AppStore":
-        return iOS27IconSpec(symbol: "swift", topColor: Color(red: 0.16, green: 0.68, blue: 0.98), bottomColor: Color(red: 0.10, green: 0.35, blue: 0.85), symbolColor: .white)
+        return iOS27IconSpec(symbol: "swift", topColor: Color(red: 0.16, green: 0.68, blue: 0.98), bottomColor: Color(red: 0.10, green: 0.35, blue: 0.85), darkNeonColor: Color(red: 0.24, green: 0.72, blue: 1.0), symbolColor: .white)
     case "com.apple.mobilenotes":
-        return iOS27IconSpec(symbol: "note.text", topColor: Color(red: 0.98, green: 0.82, blue: 0.20), bottomColor: Color(red: 0.95, green: 0.65, blue: 0.10), symbolColor: .white)
+        return iOS27IconSpec(symbol: "note.text", topColor: Color(red: 0.98, green: 0.82, blue: 0.20), bottomColor: Color(red: 0.95, green: 0.65, blue: 0.10), darkNeonColor: Color(red: 1.0, green: 0.84, blue: 0.22), symbolColor: .white)
     case "com.apple.weather":
-        return iOS27IconSpec(symbol: "cloud.sun.fill", topColor: Color(red: 0.20, green: 0.65, blue: 0.98), bottomColor: Color(red: 0.10, green: 0.40, blue: 0.82), symbolColor: .yellow)
+        return iOS27IconSpec(symbol: "cloud.sun.fill", topColor: Color(red: 0.20, green: 0.65, blue: 0.98), bottomColor: Color(red: 0.10, green: 0.40, blue: 0.82), darkNeonColor: Color(red: 0.35, green: 0.78, blue: 1.0), symbolColor: .yellow)
     case "com.apple.mobiletimer":
-        return iOS27IconSpec(symbol: "clock.fill", topColor: Color(red: 0.16, green: 0.17, blue: 0.20), bottomColor: Color(red: 0.06, green: 0.06, blue: 0.08), symbolColor: .orange)
+        return iOS27IconSpec(symbol: "clock.fill", topColor: Color(red: 0.16, green: 0.17, blue: 0.20), bottomColor: Color(red: 0.06, green: 0.06, blue: 0.08), darkNeonColor: .orange, symbolColor: .orange)
     case "com.apple.facetime":
-        return iOS27IconSpec(symbol: "video.fill", topColor: Color(red: 0.25, green: 0.92, blue: 0.48), bottomColor: Color(red: 0.08, green: 0.68, blue: 0.32), symbolColor: .white)
+        return iOS27IconSpec(symbol: "video.fill", topColor: Color(red: 0.25, green: 0.92, blue: 0.48), bottomColor: Color(red: 0.08, green: 0.68, blue: 0.32), darkNeonColor: Color(red: 0.26, green: 0.96, blue: 0.50), symbolColor: .white)
     case "com.apple.mobilemail":
-        return iOS27IconSpec(symbol: "envelope.fill", topColor: Color(red: 0.18, green: 0.68, blue: 0.98), bottomColor: Color(red: 0.09, green: 0.42, blue: 0.88), symbolColor: .white)
+        return iOS27IconSpec(symbol: "envelope.fill", topColor: Color(red: 0.18, green: 0.68, blue: 0.98), bottomColor: Color(red: 0.09, green: 0.42, blue: 0.88), darkNeonColor: Color(red: 0.24, green: 0.72, blue: 1.0), symbolColor: .white)
     case "com.apple.mobilecal":
-        return iOS27IconSpec(symbol: "calendar", topColor: Color(red: 0.98, green: 0.98, blue: 1.0), bottomColor: Color(red: 0.88, green: 0.90, blue: 0.94), symbolColor: .red)
+        return iOS27IconSpec(symbol: "calendar", topColor: Color(red: 0.98, green: 0.98, blue: 1.0), bottomColor: Color(red: 0.88, green: 0.90, blue: 0.94), darkNeonColor: Color(red: 1.0, green: 0.32, blue: 0.32), symbolColor: .red)
     case "com.apple.shortcuts":
-        return iOS27IconSpec(symbol: "square.stack.3d.up.fill", topColor: Color(red: 0.42, green: 0.32, blue: 0.95), bottomColor: Color(red: 0.90, green: 0.28, blue: 0.58), symbolColor: .white)
+        return iOS27IconSpec(symbol: "square.stack.3d.up.fill", topColor: Color(red: 0.42, green: 0.32, blue: 0.95), bottomColor: Color(red: 0.90, green: 0.28, blue: 0.58), darkNeonColor: Color(red: 0.76, green: 0.45, blue: 1.0), symbolColor: .white)
     case "com.apple.Health":
-        return iOS27IconSpec(symbol: "heart.fill", topColor: Color(red: 0.98, green: 0.95, blue: 0.96), bottomColor: Color(red: 0.94, green: 0.86, blue: 0.88), symbolColor: .pink)
+        return iOS27IconSpec(symbol: "heart.fill", topColor: Color(red: 0.98, green: 0.95, blue: 0.96), bottomColor: Color(red: 0.94, green: 0.86, blue: 0.88), darkNeonColor: Color(red: 1.0, green: 0.32, blue: 0.52), symbolColor: .pink)
     case "com.apple.DocumentsApp":
-        return iOS27IconSpec(symbol: "folder.fill", topColor: Color(red: 0.22, green: 0.72, blue: 0.98), bottomColor: Color(red: 0.10, green: 0.46, blue: 0.88), symbolColor: .white)
+        return iOS27IconSpec(symbol: "folder.fill", topColor: Color(red: 0.22, green: 0.72, blue: 0.98), bottomColor: Color(red: 0.10, green: 0.46, blue: 0.88), darkNeonColor: Color(red: 0.24, green: 0.76, blue: 1.0), symbolColor: .white)
+    case "com.againstgravity.recroom":
+        return iOS27IconSpec(symbol: "face.smiling", topColor: Color(red: 1.0, green: 0.45, blue: 0.12), bottomColor: Color(red: 0.92, green: 0.32, blue: 0.05), darkNeonColor: Color(red: 1.0, green: 0.45, blue: 0.14), symbolColor: .white)
     default:
         return nil
     }
 }
 
-// MARK: - Borderless Themed App Icon Renderer
+// MARK: - Smoked Dark Glass & Themed App Icon Renderer
 struct ThemedAppIcon: View {
     let bundleID: String
     let fallbackName: String
@@ -1036,23 +1366,22 @@ struct ThemedAppIcon: View {
 
     var body: some View {
         let spec = useiOS27Art ? getiOS27Spec(for: bundleID) : nil
-        let rawIcon = (spec == nil) ? AppScanner.shared.getRealIcon(for: bundleID) : nil
 
         ZStack {
             if let s = spec {
-                // iOS 27 Redesigned Apple Icon
                 switch theme {
                 case .standard:
                     LinearGradient(colors: [s.topColor, s.bottomColor], startPoint: .topLeading, endPoint: .bottomTrailing)
                     Image(systemName: s.symbol)
-                        .font(.system(size: size * 0.46, weight: .semibold))
+                        .font(.system(size: size * 0.46, weight: .bold))
                         .foregroundColor(s.symbolColor)
 
                 case .dark:
-                    Color(red: 0.09, green: 0.09, blue: 0.11)
+                    smokedDarkGlassBase
                     Image(systemName: s.symbol)
-                        .font(.system(size: size * 0.46, weight: .semibold))
-                        .foregroundStyle(LinearGradient(colors: [s.topColor, s.bottomColor == Color(red: 0.10, green: 0.11, blue: 0.14) ? .cyan : s.bottomColor], startPoint: .top, endPoint: .bottom))
+                        .font(.system(size: size * 0.48, weight: .bold))
+                        .foregroundColor(s.darkNeonColor)
+                        .shadow(color: s.darkNeonColor.opacity(0.45), radius: 6)
 
                 case .clear:
                     Color.white.opacity(0.14)
@@ -1061,38 +1390,34 @@ struct ThemedAppIcon: View {
                         .foregroundColor(.white.opacity(0.85))
 
                 case .tinted:
-                    Color(red: 0.09, green: 0.10, blue: 0.13)
+                    smokedDarkGlassBase
                     Image(systemName: s.symbol)
-                        .font(.system(size: size * 0.46, weight: .semibold))
+                        .font(.system(size: size * 0.46, weight: .bold))
                         .foregroundColor(tintColor)
                 }
             } else {
-                // Installed Third-Party or Unmapped App Icon
                 switch theme {
                 case .standard:
-                    if let img = rawIcon {
+                    if let img = AppScanner.shared.getRealIcon(for: bundleID) {
                         Image(uiImage: img).resizable().scaledToFill()
                     } else {
-                        fallbackGlyph
+                        fallbackGlyph(color: .white)
                     }
 
                 case .dark:
-                    Color(red: 0.10, green: 0.10, blue: 0.12)
-                    if let img = rawIcon {
-                        Image(uiImage: img)
+                    smokedDarkGlassBase
+                    if let darkImg = AppScanner.shared.getDarkGlassyGlyph(for: bundleID) {
+                        Image(uiImage: darkImg)
                             .resizable()
                             .scaledToFill()
-                            .contrast(1.25)
-                            .saturation(1.15)
-                            .brightness(-0.12)
-                            .blendMode(.plusLighter)
+                            .blendMode(.lighten)
                     } else {
-                        fallbackGlyph
+                        fallbackGlyph(color: .orange)
                     }
 
                 case .clear:
                     Color.white.opacity(0.14)
-                    if let img = rawIcon {
+                    if let img = AppScanner.shared.getRealIcon(for: bundleID) {
                         Image(uiImage: img)
                             .resizable()
                             .scaledToFill()
@@ -1101,20 +1426,21 @@ struct ThemedAppIcon: View {
                             .opacity(0.68)
                             .blendMode(.screen)
                     } else {
-                        fallbackGlyph
+                        fallbackGlyph(color: .white)
                     }
 
                 case .tinted:
-                    Color(red: 0.09, green: 0.10, blue: 0.13)
-                    if let img = rawIcon {
+                    smokedDarkGlassBase
+                    if let img = AppScanner.shared.getRealIcon(for: bundleID) {
                         Image(uiImage: img)
                             .resizable()
                             .scaledToFill()
                             .saturation(0.0)
-                            .contrast(1.25)
+                            .contrast(1.35)
                             .colorMultiply(tintColor)
+                            .blendMode(.lighten)
                     } else {
-                        fallbackGlyph.foregroundColor(tintColor)
+                        fallbackGlyph(color: tintColor)
                     }
                 }
             }
@@ -1122,12 +1448,23 @@ struct ThemedAppIcon: View {
         .frame(width: size, height: size)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .shadow(color: .black.opacity(0.22), radius: 5, y: 3)
+        .shadow(color: .black.opacity(0.28), radius: 5, y: 3)
     }
 
-    var fallbackGlyph: some View {
+    var smokedDarkGlassBase: some View {
+        ZStack {
+            Color.black.opacity(0.64)
+            LinearGradient(
+                colors: [.white.opacity(0.16), .clear, .white.opacity(0.04)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+    }
+
+    func fallbackGlyph(color: Color) -> some View {
         Text(String(fallbackName.prefix(1)).uppercased())
             .font(.title2.bold())
-            .foregroundColor(.white)
+            .foregroundColor(color)
     }
 }
