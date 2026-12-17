@@ -10,6 +10,14 @@ enum HomeIconTheme: String, CaseIterable, Codable {
     case tinted = "Tinted"
 }
 
+enum WallpaperPreset: String, CaseIterable, Codable {
+    case liquidBlue = "Liquid Blue"
+    case obsidianAurora = "Obsidian"
+    case sunsetGlass = "Sunset"
+    case emeraldDepth = "Emerald"
+    case customPhoto = "Photo"
+}
+
 struct InstalledApp: Identifiable, Codable, Equatable {
     var id: String { bundleID }
     let name: String
@@ -88,7 +96,6 @@ final class AppScanner: ObservableObject {
             ("Notes", "com.apple.mobilenotes", true),
             ("Phone", "com.apple.mobilephone", true),
             ("Photos", "com.apple.mobileslideshow", true),
-            ("Rec Room", "com.againstgravity.recroom", false),
             ("Safari", "com.apple.mobilesafari", true),
             ("Settings", "com.apple.Preferences", true),
             ("Shortcuts", "com.apple.shortcuts", true),
@@ -116,7 +123,6 @@ final class AppScanner: ObservableObject {
     func getRealIcon(for bundleID: String) -> UIImage? {
         if let cached = iconCache[bundleID] { return cached }
 
-        // 1. Pull on-device installed icon via TrollStore private selector
         let selector = NSSelectorFromString("_applicationIconImageForBundleIdentifier:format:scale:")
         if UIImage.responds(to: selector) {
             typealias IconMethod = @convention(c) (AnyClass, Selector, NSString, Int32, CGFloat) -> UIImage?
@@ -128,7 +134,6 @@ final class AppScanner: ObservableObject {
             }
         }
 
-        // 2. Fallback: Fetch high-res icon directly from Apple's iTunes App Store API
         fetchFromAppleAppStore(bundleID: bundleID)
         return nil
     }
@@ -189,6 +194,23 @@ final class AppScanner: ObservableObject {
             workspace.perform(selector, with: bundleID)
         }
     }
+
+    func saveWallpaperImage(_ image: UIImage) {
+        guard let data = image.jpegData(compressionQuality: 0.9),
+              let url = wallpaperFileURL() else { return }
+        try? data.write(to: url)
+    }
+
+    func loadWallpaperImage() -> UIImage? {
+        guard let url = wallpaperFileURL(),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
+    }
+
+    private func wallpaperFileURL() -> URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Nova27_CustomWallpaper.jpg")
+    }
 }
 
 @main
@@ -201,1106 +223,140 @@ struct Nova27App: App {
         }
     }
 }
+struct CustomizeHomeSheet: View {
+    let homeApps: [InstalledApp]
+    @Binding var iconTheme: HomeIconTheme
+    @Binding var useiOS27Redesigns: Bool
+    @Binding var tintHue: Double
+    @Binding var tintSaturation: Double
+    @Binding var darkWallpaperDim: Bool
+    @Binding var wallpaperPreset: WallpaperPreset
+    @Binding var customWallpaperImage: UIImage?
+    let activeTintColor: Color
+    let onSave: () -> Void
 
-struct ContentView: View {
-    @ObservedObject private var scanner = AppScanner.shared
-
-    @State private var isLocked = true
-    @State private var unlockDragOffset: CGFloat = 0
-    @State private var currentPage = 1 // 0 = Widgets, 1 = Home Screen, 2 = App Library
-    @State private var islandExpanded = false
-    @State private var showControlCenter = false
-    @State private var showCustomizeSheet = false
-    @State private var searchText = ""
-    @State private var currentTime = Date()
-
-    // Hardware & Control Center States
-    @State private var batteryLevel: Int = 100
-    @State private var isCharging: Bool = false
-    @State private var islandTimerSeconds: Int = 0
-    @State private var islandTimerRunning: Bool = false
-    @State private var ccAirplane = false
-    @State private var ccWifi = true
-    @State private var ccBluetooth = true
-    @State private var ccCellular = true
-    @State private var ccRotationLock = false
-    @State private var ccFocusMode = false
-    @State private var ccBrightness: Double = Double(UIScreen.main.brightness)
-    @State private var ccVolume: Double = 0.7
-
-    // iOS 27 Theme States
-    @State private var iconTheme: HomeIconTheme = .dark
-    @State private var useiOS27Redesigns: Bool = true
-    @State private var tintHue: Double = 0.08
-    @State private var tintSaturation: Double = 0.90
-    @State private var darkWallpaperDim: Bool = false
-
-    @State private var allInstalledApps: [InstalledApp] = []
-    @State private var homeApps: [InstalledApp] = []
-
-    private let homeStorageKey = "Nova27_SavedHomeApps_v9"
-    private let themeStorageKey = "Nova27_IconTheme_v9"
-    private let hueStorageKey = "Nova27_TintHue_v9"
-    private let redesignStorageKey = "Nova27_Use27Icons_v9"
-
-    let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-
-    var activeTintColor: Color {
-        Color(hue: tintHue, saturation: tintSaturation, brightness: 1.0)
-    }
-
-    var filteredLibraryApps: [InstalledApp] {
-        if searchText.isEmpty { return allInstalledApps }
-        return allInstalledApps.filter {
-            $0.name.localizedCaseInsensitiveContains(searchText) ||
-            $0.bundleID.localizedCaseInsensitiveContains(searchText)
-        }
-    }
-
-    var groupedCategories: [(String, [InstalledApp])] {
-        let groups = Dictionary(grouping: allInstalledApps, by: { $0.category })
-        let order = ["Social & Web", "Media & Games", "Apps & Utilities", "Apple & System"]
-        return order.compactMap { key in
-            guard let items = groups[key], !items.isEmpty else { return nil }
-            return (key, items)
-        }
-    }
-
-    var formattedIslandTimer: String {
-        let m = islandTimerSeconds / 60
-        let s = islandTimerSeconds % 60
-        return String(format: "%d:%02d", m, s)
-    }
+    @Environment(\.presentationMode) var presentationMode
+    @State private var showPhotoPicker = false
+    @State private var pickedPhoto: UIImage?
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.06, green: 0.14, blue: 0.30),
-                    Color(red: 0.20, green: 0.08, blue: 0.28),
-                    Color(red: 0.04, green: 0.06, blue: 0.12)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .overlay(Color.black.opacity(darkWallpaperDim ? 0.45 : 0.0))
-            .ignoresSafeArea()
-
-            if isLocked {
-                lockScreenView
-                    .offset(y: unlockDragOffset)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            } else {
-                VStack(spacing: 0) {
-                    topDynamicIslandBar
-                        .zIndex(20)
-
-                    TabView(selection: $currentPage) {
-                        widgetsPage.tag(0)
-                        homeScreenPage.tag(1)
-                        appLibraryPage.tag(2)
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-
-                    HStack(spacing: 8) {
-                        Image(systemName: "rectangle.grid.1x2.fill")
-                            .font(.system(size: 9))
-                            .foregroundColor(currentPage == 0 ? .white : .white.opacity(0.35))
-                            .onTapGesture { withAnimation { currentPage = 0 } }
-
-                        Circle()
-                            .fill(currentPage == 1 ? Color.white : Color.white.opacity(0.35))
-                            .frame(width: 7, height: 7)
-                            .onTapGesture { withAnimation { currentPage = 1 } }
-
-                        Image(systemName: "square.grid.2x2.fill")
-                            .font(.system(size: 9))
-                            .foregroundColor(currentPage == 2 ? .white : .white.opacity(0.35))
-                            .onTapGesture { withAnimation { currentPage = 2 } }
-                    }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 14)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.bottom, 8)
-
-                    floatingDock
-                }
-                .blur(radius: showControlCenter ? 14 : 0)
-                .scaleEffect(showControlCenter ? 0.94 : 1.0)
-                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: showControlCenter)
-                .onTapGesture {
-                    if islandExpanded {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                            islandExpanded = false
-                        }
-                    }
-                }
-            }
-
-            if showControlCenter {
-                controlCenterOverlay
-                    .transition(.opacity.combined(with: .scale(scale: 1.05)))
-                    .zIndex(50)
-            }
-        }
-        .id(scanner.iconRefreshTrigger)
-        .onAppear {
-            UIDevice.current.isBatteryMonitoringEnabled = true
-            updateBattery()
-            reloadApps()
-        }
-        .onReceive(timer) { now in
-            currentTime = now
-            updateBattery()
-            if islandTimerRunning && islandTimerSeconds > 0 {
-                islandTimerSeconds -= 1
-                if islandTimerSeconds == 0 {
-                    islandTimerRunning = false
-                }
-            }
-        }
-        .sheet(isPresented: $showCustomizeSheet) {
-            customizeDrawer
-        }
-    }
-
-    func reloadApps() {
-        allInstalledApps = AppScanner.shared.getAllInstalledApps()
-        loadState()
-    }
-
-    func updateBattery() {
-        let raw = UIDevice.current.batteryLevel
-        if raw >= 0 {
-            batteryLevel = Int(raw * 100)
-        }
-        let state = UIDevice.current.batteryState
-        isCharging = (state == .charging || state == .full)
-    }
-
-    // MARK: - Top Bar + Dynamic Island + Control Center Trigger
-    var topDynamicIslandBar: some View {
-        HStack(alignment: .top) {
-            Text(currentTime, style: .time)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 68, alignment: .leading)
-                .padding(.top, 6)
-
-            Spacer()
-
-            Button {
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.8)) {
-                    islandExpanded.toggle()
-                }
-            } label: {
-                VStack(spacing: 12) {
-                    if !islandExpanded {
-                        HStack(spacing: 8) {
-                            if islandTimerSeconds > 0 {
-                                Image(systemName: "timer")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.orange)
-                                Spacer()
-                                Text(formattedIslandTimer)
-                                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                    .foregroundColor(.orange)
-                            } else if isCharging {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.green)
-                                Spacer()
-                                Text("\(batteryLevel)%")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.green)
-                            } else {
-                                Circle()
-                                    .fill(Color(white: 0.14))
-                                    .frame(width: 10, height: 10)
-                                Spacer()
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundColor(iconTheme == .tinted ? activeTintColor : .cyan)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(width: islandTimerSeconds > 0 ? 132 : 114, height: 30)
-                    } else {
-                        VStack(spacing: 14) {
-                            HStack(spacing: 12) {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [isCharging ? .green : (iconTheme == .tinted ? activeTintColor : .cyan), .indigo],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .frame(width: 44, height: 44)
-                                    .overlay(
-                                        Image(systemName: isCharging ? "bolt.fill" : "applelogo")
-                                            .foregroundColor(.white)
-                                    )
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(islandTimerSeconds > 0 ? "Timer • \(formattedIslandTimer)" : "Nova 27 • \(batteryLevel)%")
-                                        .font(.subheadline.bold())
-                                        .foregroundColor(.white)
-                                    Text("\(allInstalledApps.count) Apps • \(iconTheme.rawValue)")
-                                        .font(.caption2)
-                                        .foregroundColor(.white.opacity(0.65))
-                                }
-
-                                Spacer()
-
-                                Button {
-                                    if islandTimerSeconds == 0 {
-                                        islandTimerSeconds = 60
-                                        islandTimerRunning = true
-                                    } else {
-                                        islandTimerRunning.toggle()
-                                    }
-                                } label: {
-                                    Image(systemName: islandTimerRunning ? "pause.circle.fill" : "timer.circle.fill")
-                                        .font(.title2)
-                                        .foregroundColor(.orange)
-                                }
-                            }
-
-                            HStack(spacing: 10) {
-                                Button {
-                                    islandExpanded = false
-                                    showCustomizeSheet = true
-                                } label: {
-                                    Label("Style", systemImage: "paintbrush.fill")
-                                        .font(.caption.bold())
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .background(Color.white.opacity(0.14), in: Capsule())
-                                }
-
-                                Button {
-                                    islandExpanded = false
-                                    showControlCenter = true
-                                } label: {
-                                    Label("Controls", systemImage: "switch.2")
-                                        .font(.caption.bold())
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .background(Color.white.opacity(0.14), in: Capsule())
-                                }
-
-                                Button {
-                                    islandExpanded = false
-                                    withAnimation { isLocked = true }
-                                } label: {
-                                    Image(systemName: "lock.fill")
-                                        .font(.caption.bold())
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(Color.white.opacity(0.14), in: Capsule())
-                                }
-                            }
-                            .foregroundColor(.white)
-                        }
-                        .padding(16)
-                        .frame(width: 340)
-                    }
-                }
-                .background(Color.black)
-                .clipShape(RoundedRectangle(cornerRadius: islandExpanded ? 32 : 18, style: .continuous))
-                .shadow(color: .black.opacity(0.5), radius: 10, y: 4)
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            Button {
-                islandExpanded = false
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    showControlCenter = true
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: ccWifi ? "wifi" : "wifi.slash")
-                    Image(systemName: isCharging ? "battery.100.bolt" : "battery.100")
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(isCharging ? .green : .white)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color.white.opacity(0.10), in: Capsule())
-            }
-            .frame(width: 68, alignment: .trailing)
-            .padding(.top, 2)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .gesture(
-            DragGesture()
-                .onEnded { value in
-                    if value.translation.height > 40 {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                            showControlCenter = true
-                        }
-                    }
-                }
-        )
-    }
-
-    // MARK: - iOS 27 Control Center Overlay
-    var controlCenterOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.35)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                        showControlCenter = false
-                    }
-                }
-
-            VStack(spacing: 18) {
-                HStack {
-                    Text("Control Center")
-                        .font(.headline)
-                        .foregroundColor(.white.opacity(0.9))
-                    Spacer()
-                    Button {
-                        withAnimation { showControlCenter = false }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.title2)
-                            .foregroundColor(.white.opacity(0.75))
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.top, 18)
-
-                HStack(spacing: 16) {
-                    VStack(spacing: 14) {
-                        HStack(spacing: 14) {
-                            ccCircleToggle(icon: "airplane", active: $ccAirplane, activeColor: .orange)
-                            ccCircleToggle(icon: "antenna.radiowaves.left.and.right", active: $ccCellular, activeColor: .green)
-                        }
-                        HStack(spacing: 14) {
-                            ccCircleToggle(icon: "wifi", active: $ccWifi, activeColor: .blue)
-                            ccCircleToggle(icon: "wave.3.right", active: $ccBluetooth, activeColor: .blue)
-                        }
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, height: 155)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Image(systemName: "music.note")
-                                .font(.caption.bold())
-                                .padding(8)
-                                .background(Color.pink.opacity(0.3), in: Circle())
-                            Spacer()
-                            Image(systemName: "airplayaudio")
-                                .font(.caption)
-                                .foregroundColor(.white.opacity(0.65))
-                        }
-
+        NavigationView {
+            Form {
+                Section("Icon Appearance") {
+                    HStack(spacing: 16) {
                         Spacer()
-
-                        Text("Not Playing")
-                            .font(.subheadline.bold())
-                        Text("Apple Music")
-                            .font(.caption2)
-                            .foregroundColor(.white.opacity(0.6))
-
-                        HStack(spacing: 20) {
-                            Image(systemName: "backward.fill")
-                            Button {
-                                AppScanner.shared.launch(bundleID: "com.apple.Music")
-                            } label: {
-                                Image(systemName: "play.fill")
-                            }
-                            Image(systemName: "forward.fill")
-                        }
-                        .font(.body)
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 2)
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, height: 155)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-                }
-                .padding(.horizontal, 20)
-
-                HStack(spacing: 16) {
-                    VStack(spacing: 14) {
-                        HStack(spacing: 14) {
-                            ccCircleToggle(icon: "lock.rotation", active: $ccRotationLock, activeColor: .red)
-                            Button {
-                                showControlCenter = false
-                                showCustomizeSheet = true
-                            } label: {
-                                Image(systemName: "paintbrush.fill")
-                                    .font(.title3)
-                                    .foregroundColor(.white)
-                                    .frame(width: 54, height: 54)
-                                    .background(Color.white.opacity(0.16), in: Circle())
-                            }
-                        }
-
-                        Button {
-                            ccFocusMode.toggle()
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "moon.fill")
-                                    .font(.subheadline)
-                                    .foregroundColor(ccFocusMode ? .indigo : .white)
-                                    .frame(width: 34, height: 34)
-                                    .background(ccFocusMode ? Color.white : Color.white.opacity(0.16), in: Circle())
-
-                                Text(ccFocusMode ? "Do Not Disturb" : "Focus")
-                                    .font(.caption.bold())
-                                    .lineLimit(1)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(height: 54)
-                            .background(ccFocusMode ? Color.indigo.opacity(0.55) : Color.white.opacity(0.12), in: Capsule())
-                        }
-                        .foregroundColor(.white)
-                    }
-                    .frame(maxWidth: .infinity)
-
-                    HStack(spacing: 14) {
-                        verticalCCSlider(value: $ccBrightness, icon: "sun.max.fill") { newVal in
-                            UIScreen.main.brightness = CGFloat(newVal)
-                        }
-
-                        verticalCCSlider(value: $ccVolume, icon: "speaker.wave.2.fill") { _ in }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .padding(.horizontal, 20)
-
-                HStack(spacing: 16) {
-                    ccQuickAppButton(icon: "camera.fill", bundleID: "com.apple.camera")
-                    ccQuickAppButton(icon: "timer", bundleID: "com.apple.mobiletimer")
-                    ccQuickAppButton(icon: "gearshape.fill", bundleID: "com.apple.Preferences")
-
-                    Button {
-                        showControlCenter = false
-                        withAnimation { isLocked = true }
-                    } label: {
-                        Image(systemName: "lock.fill")
-                            .font(.title3)
-                            .foregroundColor(.white)
-                            .frame(width: 62, height: 62)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                }
-                .padding(.top, 4)
-
-                Spacer()
-
-                Capsule()
-                    .fill(Color.white.opacity(0.6))
-                    .frame(width: 120, height: 5)
-                    .padding(.bottom, 14)
-            }
-        }
-        .gesture(
-            DragGesture()
-                .onEnded { value in
-                    if value.translation.height < -40 {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                            showControlCenter = false
-                        }
-                    }
-                }
-        )
-    }
-
-    func ccCircleToggle(icon: String, active: Binding<Bool>, activeColor: Color) -> some View {
-        Button {
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                active.wrappedValue.toggle()
-            }
-        } label: {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundColor(.white)
-                .frame(width: 54, height: 54)
-                .background(active.wrappedValue ? activeColor : Color.white.opacity(0.16), in: Circle())
-        }
-    }
-
-    func ccQuickAppButton(icon: String, bundleID: String) -> some View {
-        Button {
-            showControlCenter = false
-            AppScanner.shared.launch(bundleID: bundleID)
-        } label: {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundColor(.white)
-                .frame(width: 62, height: 62)
-                .background(.ultraThinMaterial, in: Circle())
-        }
-    }
-
-    func verticalCCSlider(value: Binding<Double>, icon: String, onChange: @escaping (Double) -> Void) -> some View {
-        GeometryReader { geo in
-            ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(.ultraThinMaterial)
-
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(Color.white.opacity(0.88))
-                    .frame(height: max(36, geo.size.height * CGFloat(value.wrappedValue)))
-
-                Image(systemName: icon)
-                    .font(.body.bold())
-                    .foregroundColor(value.wrappedValue > 0.25 ? .black.opacity(0.75) : .white)
-                    .padding(.bottom, 16)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { drag in
-                        let progress = 1.0 - Double(drag.location.y / geo.size.height)
-                        let clamped = min(max(progress, 0.05), 1.0)
-                        value.wrappedValue = clamped
-                        onChange(clamped)
-                    }
-            )
-        }
-        .frame(height: 145)
-    }
-
-    // MARK: - Slide Up to Unlock Lock Screen
-    var lockScreenView: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "lock.fill")
-                .font(.title3)
-                .padding(.top, 52)
-
-            Text(currentTime, style: .date)
-                .font(.headline)
-                .foregroundColor(.white.opacity(0.85))
-
-            Text(currentTime, style: .time)
-                .font(.system(size: 80, weight: .bold, design: .rounded))
-
-            Spacer()
-
-            VStack(spacing: 10) {
-                Image(systemName: "chevron.compact.up")
-                    .font(.title2)
-                    .foregroundColor(.white.opacity(0.75))
-
-                Text("Swipe up to unlock")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.white.opacity(0.8))
-
-                Capsule()
-                    .fill(Color.white.opacity(0.9))
-                    .frame(width: 135, height: 5)
-                    .padding(.bottom, 12)
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture()
-                    .onChanged { value in
-                        if value.translation.height < 0 {
-                            unlockDragOffset = value.translation.height
-                        }
-                    }
-                    .onEnded { value in
-                        if value.translation.height < -90 {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                                isLocked = false
-                                unlockDragOffset = 0
-                            }
-                        } else {
-                            withAnimation(.spring()) {
-                                unlockDragOffset = 0
-                            }
-                        }
-                    }
-            )
-            .onTapGesture {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    isLocked = false
-                }
-            }
-        }
-    }
-
-    // MARK: - Page 0: Today View Widgets
-    var widgetsPage: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                HStack {
-                    Text("Widgets")
-                        .font(.title2.bold())
-                    Spacer()
-                    Button {
-                        showCustomizeSheet = true
-                    } label: {
-                        Label("Customize", systemImage: "paintbrush.fill")
-                            .font(.caption.bold())
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                    }
-                }
-                .padding(.horizontal)
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(currentTime, style: .date)
-                            .font(.subheadline.bold())
-                            .foregroundColor(iconTheme == .tinted ? activeTintColor : .cyan)
-                        Text(currentTime, style: .time)
-                            .font(.system(size: 40, weight: .bold, design: .rounded))
-                        Text("iOS 27 Glass Experience")
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.75))
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 6) {
-                        Image(systemName: "cloud.sun.fill")
-                            .font(.system(size: 34))
-                            .foregroundColor(.yellow)
-                        Text("68°")
-                            .font(.title2.bold())
-                    }
-                }
-                .padding(20)
-                .background(widgetBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .padding(.horizontal)
-
-                HStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Image(systemName: isCharging ? "bolt.fill" : "iphone")
-                                .foregroundColor(isCharging ? .green : .cyan)
-                            Spacer()
-                            Text("\(batteryLevel)%")
-                                .font(.title2.bold())
-                        }
-                        Spacer()
-                        ProgressView(value: Double(batteryLevel), total: 100)
-                            .accentColor(isCharging ? .green : (iconTheme == .tinted ? activeTintColor : .cyan))
-                        Text(isCharging ? "Charging" : "iPhone Battery")
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.75))
-                    }
-                    .padding(18)
-                    .frame(height: 150)
-                    .background(widgetBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Image(systemName: "square.grid.2x2.fill")
-                                .foregroundColor(.purple)
-                            Spacer()
-                            Text("\(allInstalledApps.count)")
-                                .font(.title2.bold())
-                        }
-                        Spacer()
-                        Text("Installed Apps")
-                            .font(.subheadline.bold())
-                        Button("Open Library") {
-                            withAnimation { currentPage = 2 }
-                        }
-                        .font(.caption.bold())
-                        .foregroundColor(iconTheme == .tinted ? activeTintColor : .cyan)
-                    }
-                    .padding(18)
-                    .frame(height: 150)
-                    .background(widgetBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                }
-                .padding(.horizontal)
-            }
-            .padding(.top, 8)
-        }
-    }
-
-    // MARK: - Page 1: Home Screen
-    var homeScreenPage: some View {
-        ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 22) {
-                ForEach(homeApps) { app in
-                    Button {
-                        AppScanner.shared.launch(bundleID: app.bundleID)
-                    } label: {
-                        VStack(spacing: 6) {
+                        ForEach(homeApps.prefix(4)) { app in
                             ThemedAppIcon(
                                 bundleID: app.bundleID,
                                 fallbackName: app.name,
                                 theme: iconTheme,
                                 tintColor: activeTintColor,
                                 useiOS27Art: useiOS27Redesigns,
-                                size: 60,
-                                cornerRadius: 15
+                                size: 54,
+                                cornerRadius: 14
                             )
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 6)
 
-                            Text(app.name)
-                                .font(.caption2)
-                                .lineLimit(1)
-                                .foregroundColor(.white)
+                    Picker("Style", selection: $iconTheme) {
+                        ForEach(HomeIconTheme.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
                         }
                     }
-                    .contextMenu {
-                        Button {
-                            showCustomizeSheet = true
-                        } label: {
-                            Label("Customize Icons", systemImage: "paintbrush")
-                        }
+                    .pickerStyle(.segmented)
+                    .onChange(of: iconTheme) { _ in onSave() }
 
-                        Button(role: .destructive) {
-                            removeAppFromHome(app)
-                        } label: {
-                            Label("Remove from Home Screen", systemImage: "minus.circle")
-                        }
-                    }
-                }
+                    Toggle("iOS 27 Redesigned Apple Icons", isOn: $useiOS27Redesigns)
+                        .onChange(of: useiOS27Redesigns) { _ in onSave() }
 
-                Button {
-                    withAnimation { currentPage = 2 }
-                } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.title2.bold())
-                            .foregroundColor(.white.opacity(0.9))
-                            .frame(width: 60, height: 60)
-                            .background(.ultraThinMaterial)
-                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    if iconTheme == .tinted {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Tint Hue").font(.caption.bold())
+                            Slider(value: $tintHue, in: 0...1)
+                                .accentColor(activeTintColor)
+                                .onChange(of: tintHue) { _ in onSave() }
 
-                        Text("Add Apps")
-                            .font(.caption2)
-                            .foregroundColor(.white.opacity(0.85))
-                    }
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 12)
-        }
-    }
-
-    // MARK: - Page 2: App Library
-    var appLibraryPage: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundColor(.white.opacity(0.75))
-                TextField("App Library (\(allInstalledApps.count) Apps)", text: $searchText)
-                    .foregroundColor(.white)
-                    .autocapitalization(.none)
-                if !searchText.isEmpty {
-                    Button { searchText = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundColor(.white.opacity(0.6))
-                    }
-                }
-                Button {
-                    reloadApps()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .foregroundColor(.white.opacity(0.8))
-                }
-            }
-            .padding(12)
-            .background(widgetBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .padding(.horizontal)
-
-            ScrollView {
-                if searchText.isEmpty {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-                        ForEach(groupedCategories, id: \.0) { category, apps in
-                            VStack(alignment: .leading, spacing: 8) {
-                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                                    ForEach(apps.prefix(4)) { app in
-                                        Button {
-                                            AppScanner.shared.launch(bundleID: app.bundleID)
-                                        } label: {
-                                            ThemedAppIcon(
-                                                bundleID: app.bundleID,
-                                                fallbackName: app.name,
-                                                theme: iconTheme,
-                                                tintColor: activeTintColor,
-                                                useiOS27Art: useiOS27Redesigns,
-                                                size: 52,
-                                                cornerRadius: 13
-                                            )
-                                        }
-                                        .contextMenu {
-                                            appMembershipMenu(for: app)
-                                        }
-                                    }
-                                }
-                                .padding(12)
-                                .background(widgetBackground)
-                                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-
-                                Text(category)
-                                    .font(.caption.bold())
-                                    .foregroundColor(.white.opacity(0.9))
-                                    .padding(.leading, 6)
-                            }
+                            Text("Intensity").font(.caption.bold())
+                            Slider(value: $tintSaturation, in: 0.2...1.0)
+                                .accentColor(activeTintColor)
+                                .onChange(of: tintSaturation) { _ in onSave() }
                         }
                     }
-                    .padding(.horizontal)
                 }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(searchText.isEmpty ? "All Installed Apps" : "Search Results")
-                        .font(.subheadline.bold())
-                        .foregroundColor(.white.opacity(0.85))
-                        .padding(.horizontal)
-                        .padding(.top, 8)
-
-                    ForEach(filteredLibraryApps) { app in
-                        let isOnHome = homeApps.contains(app)
-                        HStack(spacing: 12) {
-                            Button {
-                                AppScanner.shared.launch(bundleID: app.bundleID)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ThemedAppIcon(
-                                        bundleID: app.bundleID,
-                                        fallbackName: app.name,
-                                        theme: iconTheme,
-                                        tintColor: activeTintColor,
-                                        useiOS27Art: useiOS27Redesigns,
-                                        size: 42,
-                                        cornerRadius: 11
-                                    )
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(app.name)
-                                            .font(.subheadline.bold())
-                                            .foregroundColor(.white)
-                                        Text(isOnHome ? "On Home Screen" : "App Library Only")
-                                            .font(.caption2)
-                                            .foregroundColor(isOnHome ? .cyan : .white.opacity(0.6))
-                                    }
-                                }
-                            }
-
-                            Spacer()
-
-                            Button {
-                                withAnimation {
-                                    if isOnHome {
-                                        removeAppFromHome(app)
-                                    } else {
-                                        addAppToHome(app)
-                                    }
-                                }
-                            } label: {
-                                Image(systemName: isOnHome ? "checkmark.circle.fill" : "plus.circle.fill")
-                                    .font(.title2)
-                                    .foregroundColor(isOnHome ? .green : .white.opacity(0.85))
-                            }
+                Section("Wallpaper") {
+                    Picker("Background", selection: $wallpaperPreset) {
+                        ForEach(WallpaperPreset.allCases, id: \.self) { preset in
+                            Text(preset.rawValue).tag(preset)
                         }
-                        .padding(10)
-                        .background(widgetBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .padding(.horizontal)
                     }
-                }
-                .padding(.bottom, 12)
-            }
-        }
-    }
-
-    @ViewBuilder
-    func appMembershipMenu(for app: InstalledApp) -> some View {
-        let isOnHome = homeApps.contains(app)
-        if isOnHome {
-            Button(role: .destructive) {
-                removeAppFromHome(app)
-            } label: {
-                Label("Remove from Home Screen", systemImage: "minus.circle")
-            }
-        } else {
-            Button {
-                addAppToHome(app)
-            } label: {
-                Label("Add to Home Screen", systemImage: "plus.app")
-            }
-        }
-    }
-
-    // MARK: - Dock
-    var floatingDock: some View {
-        HStack(spacing: 24) {
-            dockTile(bundleID: "com.apple.mobilephone", name: "Phone")
-            dockTile(bundleID: "com.apple.mobilesafari", name: "Safari")
-            dockTile(bundleID: "com.apple.MobileSMS", name: "Messages")
-
-            Button {
-                showCustomizeSheet = true
-            } label: {
-                Image(systemName: "paintbrush.fill")
-                    .font(.title2)
-                    .foregroundColor(iconTheme == .tinted ? activeTintColor : .white)
-                    .frame(width: 54, height: 54)
-                    .background(iconTheme == .dark ? Color.black.opacity(0.68) : Color.white.opacity(0.14))
-                    .background(.ultraThinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-        }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 12)
-        .background(widgetBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .padding(.bottom, 10)
-    }
-
-    @ViewBuilder
-    var widgetBackground: some View {
-        switch iconTheme {
-        case .dark:
-            Color.black.opacity(0.62).background(.ultraThinMaterial)
-        case .clear:
-            Color.white.opacity(0.10).background(.ultraThinMaterial)
-        case .tinted:
-            activeTintColor.opacity(0.15).background(.ultraThinMaterial)
-        case .standard:
-            Color.white.opacity(0.16).background(.ultraThinMaterial)
-        }
-    }
-
-    func dockTile(bundleID: String, name: String) -> some View {
-        Button {
-            AppScanner.shared.launch(bundleID: bundleID)
-        } label: {
-            ThemedAppIcon(
-                bundleID: bundleID,
-                fallbackName: name,
-                theme: iconTheme,
-                tintColor: activeTintColor,
-                useiOS27Art: useiOS27Redesigns,
-                size: 54,
-                cornerRadius: 14
-            )
-        }
-    }
-
-    var customizeDrawer: some View {
-        NavigationView {
-            VStack(spacing: 22) {
-                HStack(spacing: 18) {
-                    ForEach(homeApps.prefix(4)) { app in
-                        ThemedAppIcon(
-                            bundleID: app.bundleID,
-                            fallbackName: app.name,
-                            theme: iconTheme,
-                            tintColor: activeTintColor,
-                            useiOS27Art: useiOS27Redesigns,
-                            size: 58,
-                            cornerRadius: 15
-                        )
+                    .onChange(of: wallpaperPreset) { newVal in
+                        if newVal == .customPhoto && customWallpaperImage == nil {
+                            showPhotoPicker = true
+                        }
+                        onSave()
                     }
-                }
-                .padding(.top, 10)
 
-                Picker("Icon Appearance", selection: $iconTheme) {
-                    ForEach(HomeIconTheme.allCases, id: \.self) { mode in
-                        Text(mode.rawValue).tag(mode)
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        Label("Choose Wallpaper from Photos", systemImage: "photo.on.rectangle.angled")
                     }
+
+                    Toggle("Dim Wallpaper for Contrast", isOn: $darkWallpaperDim)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .onChange(of: iconTheme) { _ in savePreferences() }
-
-                Toggle("iOS 27 Redesigned Apple Icons", isOn: $useiOS27Redesigns)
-                    .padding(.horizontal)
-                    .onChange(of: useiOS27Redesigns) { _ in savePreferences() }
-
-                if iconTheme == .tinted {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("Tint Color").font(.subheadline.bold())
-                        Slider(value: $tintHue, in: 0...1)
-                            .accentColor(activeTintColor)
-                            .onChange(of: tintHue) { _ in savePreferences() }
-
-                        Text("Intensity").font(.subheadline.bold())
-                        Slider(value: $tintSaturation, in: 0.2...1.0)
-                            .accentColor(activeTintColor)
-                            .onChange(of: tintSaturation) { _ in savePreferences() }
-                    }
-                    .padding()
-                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
-                    .padding(.horizontal)
-                }
-
-                Toggle("Dim Wallpaper for Contrast", isOn: $darkWallpaperDim)
-                    .padding(.horizontal)
-
-                Spacer()
             }
             .navigationTitle("Customize Nova 27")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button("Done") { showCustomizeSheet = false }
+                Button("Done") {
+                    presentationMode.wrappedValue.dismiss()
+                }
+            }
+            .sheet(isPresented: $showPhotoPicker) {
+                WallpaperImagePicker(image: $pickedPhoto)
+            }
+            .onChange(of: pickedPhoto) { newImg in
+                if let img = newImg {
+                    customWallpaperImage = img
+                    wallpaperPreset = .customPhoto
+                    AppScanner.shared.saveWallpaperImage(img)
+                    onSave()
+                }
             }
         }
     }
+}
 
-    func addAppToHome(_ app: InstalledApp) {
-        if !homeApps.contains(app) {
-            homeApps.append(app)
-            saveHomeApps()
-        }
+struct WallpaperImagePicker: UIViewControllerRepresentable {
+    @Binding var image: UIImage?
+    @Environment(\.presentationMode) var presentationMode
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.delegate = context.coordinator
+        return picker
     }
 
-    func removeAppFromHome(_ app: InstalledApp) {
-        homeApps.removeAll { $0.id == app.id }
-        saveHomeApps()
-    }
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 
-    func saveHomeApps() {
-        if let encoded = try? JSONEncoder().encode(homeApps) {
-            UserDefaults.standard.set(encoded, forKey: homeStorageKey)
-        }
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func savePreferences() {
-        UserDefaults.standard.set(iconTheme.rawValue, forKey: themeStorageKey)
-        UserDefaults.standard.set(tintHue, forKey: hueStorageKey)
-        UserDefaults.standard.set(useiOS27Redesigns, forKey: redesignStorageKey)
-    }
+    class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: WallpaperImagePicker
+        init(_ parent: WallpaperImagePicker) { self.parent = parent }
 
-    func loadState() {
-        if let savedTheme = UserDefaults.standard.string(forKey: themeStorageKey),
-           let parsed = HomeIconTheme(rawValue: savedTheme) {
-            iconTheme = parsed
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let uiImage = info[.originalImage] as? UIImage {
+                parent.image = uiImage
+            }
+            parent.presentationMode.wrappedValue.dismiss()
         }
-        if UserDefaults.standard.object(forKey: hueStorageKey) != nil {
-            tintHue = UserDefaults.standard.double(forKey: hueStorageKey)
-        }
-        if UserDefaults.standard.object(forKey: redesignStorageKey) != nil {
-            useiOS27Redesigns = UserDefaults.standard.bool(forKey: redesignStorageKey)
-        }
-
-        if let data = UserDefaults.standard.data(forKey: homeStorageKey),
-           let decoded = try? JSONDecoder().decode([InstalledApp].self, from: data) {
-            homeApps = decoded
-            return
-        }
-
-        let defaults = ["com.apple.camera", "com.apple.mobileslideshow", "com.apple.Maps", "com.apple.Preferences", "com.apple.AppStore", "com.apple.Music", "com.apple.mobilenotes", "com.apple.weather"]
-        homeApps = allInstalledApps.filter { defaults.contains($0.bundleID) }
     }
 }
 
-// MARK: - iOS 27 Redesigned Apple & Popular Dark Glass Glyphs
 struct iOS27IconSpec {
     let symbol: String
     let topColor: Color
@@ -1347,14 +403,11 @@ func getiOS27Spec(for bundleID: String) -> iOS27IconSpec? {
         return iOS27IconSpec(symbol: "heart.fill", topColor: Color(red: 0.98, green: 0.95, blue: 0.96), bottomColor: Color(red: 0.94, green: 0.86, blue: 0.88), darkNeonColor: Color(red: 1.0, green: 0.32, blue: 0.52), symbolColor: .pink)
     case "com.apple.DocumentsApp":
         return iOS27IconSpec(symbol: "folder.fill", topColor: Color(red: 0.22, green: 0.72, blue: 0.98), bottomColor: Color(red: 0.10, green: 0.46, blue: 0.88), darkNeonColor: Color(red: 0.24, green: 0.76, blue: 1.0), symbolColor: .white)
-    case "com.againstgravity.recroom":
-        return iOS27IconSpec(symbol: "face.smiling", topColor: Color(red: 1.0, green: 0.45, blue: 0.12), bottomColor: Color(red: 0.92, green: 0.32, blue: 0.05), darkNeonColor: Color(red: 1.0, green: 0.45, blue: 0.14), symbolColor: .white)
     default:
         return nil
     }
 }
 
-// MARK: - Smoked Dark Glass & Themed App Icon Renderer
 struct ThemedAppIcon: View {
     let bundleID: String
     let fallbackName: String
