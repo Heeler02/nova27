@@ -7,29 +7,21 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Dependencies
         run: |
-          brew install xcodegen ldid
-          pip3 install --break-system-packages pillow
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen ldid || true
 
       - name: Fix White Corners on iOS App Icon
         run: |
-          python3 - << 'EOF'
-          import os
-          from PIL import Image
-          path = "Assets.xcassets/AppIcon.appiconset/icon_ios_1024x1024.png"
-          if os.path.exists(path):
-              img = Image.open(path).convert("RGB")
-              w, h = img.size
-              inset_x, inset_y = int(w * 0.11), int(h * 0.11)
-              cropped = img.crop((inset_x, inset_y, w - inset_x, h - inset_y))
-              final = cropped.resize((1024, 1024), Image.LANCZOS)
-              final.save(path, "PNG")
-          EOF
+          ICON="Assets.xcassets/AppIcon.appiconset/icon_ios_1024x1024.png"
+          if [ -f "$ICON" ]; then
+            sips -s format png -c 800 800 "$ICON" --out "$ICON"
+            sips -z 1024 1024 "$ICON" --out "$ICON"
+          fi
 
       - name: Generate Xcode Project
         run: xcodegen generate
