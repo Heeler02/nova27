@@ -20,6 +20,8 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Allow Nova 27 to display and control your currently playing Apple Music tracks.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Allow Nova 27 to choose a wallpaper photo from your library.</string>
 	<key>UIApplicationSceneManifest</key>
