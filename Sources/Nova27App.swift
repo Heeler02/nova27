@@ -512,7 +512,8 @@ struct ContentView: View {
                         HStack(spacing: 14) {
                             ccCircleToggle(icon: "wifi", active: $ccWifi, activeColor: .blue)
                             ccCircleToggle(icon: "wave.3.right", active: $ccBluetooth, activeColor: .blue)
-                        }
+                                            }.padding(16).frame(maxWidth: .infinity).frame(height: 155).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+
                     }.padding(16).frame(maxWidth: .infinity, height: 155).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 10) {
