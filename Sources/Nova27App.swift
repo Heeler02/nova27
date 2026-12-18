@@ -184,10 +184,12 @@ final class AppScanner: ObservableObject {
         return processed
     }
 
-    func launch(bundleID: String) {
-        guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
-              let workspace = workspaceClass.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject else {
-            return
+        private func fetchFromAppleAppStore(bundleID: String) {
+        let endpoint = "https://" + "apple.com" + bundleID
+        guard !bundleID.hasPrefix("com.apple."),
+              !appStoreFetchInProgress.contains(bundleID),
+              let lookupURL = URL(string: endpoint) else { return }
+
         }
         let selector = NSSelectorFromString("openApplicationWithBundleID:")
         if workspace.responds(to: selector) {
