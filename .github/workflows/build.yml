@@ -7,18 +7,17 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
       - name: Download XcodeGen & ldid (No Homebrew)
         run: |
           mkdir -p ~/bin
-          curl -sL https://github.com -o xcodegen.zip
+          curl -fSL 'https://github.com' -o xcodegen.zip
           unzip -q xcodegen.zip -d xcodegen_tmp
           cp xcodegen_tmp/xcodegen/bin/xcodegen ~/bin/
-          curl -sL https://github.com -o ~/bin/ldid || \
-          curl -sL https://github.com -o ~/bin/ldid
+          curl -fSL 'https://github.com' -o ~/bin/ldid
           chmod +x ~/bin/xcodegen ~/bin/ldid
           echo "$HOME/bin" >> $GITHUB_PATH
 
@@ -56,4 +55,3 @@ jobs:
         with:
           name: Nova27-TrollStore-IPA
           path: Nova27.ipa
-
