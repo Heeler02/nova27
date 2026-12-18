@@ -243,15 +243,14 @@ struct ContentView: View {
     @State private var allInstalledApps: [InstalledApp] = []
     @State private var homeApps: [InstalledApp] = []
 
-    private let homeStorageKey = "Nova27_SavedHomeApps_v13"
-    private let themeStorageKey = "Nova27_IconTheme_v13"
-    private let hueStorageKey = "Nova27_TintHue_v13"
-    private let redesignStorageKey = "Nova27_Use27Icons_v13"
-    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v13"
-    private let islandStorageKey = "Nova27_ShowIsland_v13"
+    private let homeStorageKey = "Nova27_SavedHomeApps_v14"
+    private let themeStorageKey = "Nova27_IconTheme_v14"
+    private let hueStorageKey = "Nova27_TintHue_v14"
+    private let redesignStorageKey = "Nova27_Use27Icons_v14"
+    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v14"
+    private let islandStorageKey = "Nova27_ShowIsland_v14"
 
-          @State private var timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-
+    let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var activeTintColor: Color { Color(hue: tintHue, saturation: tintSaturation, brightness: 1.0) }
 
@@ -512,9 +511,8 @@ struct ContentView: View {
                         HStack(spacing: 14) {
                             ccCircleToggle(icon: "wifi", active: $ccWifi, activeColor: .blue)
                             ccCircleToggle(icon: "wave.3.right", active: $ccBluetooth, activeColor: .blue)
-                                            }.padding(16).frame(maxWidth: .infinity).frame(height: 155).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-
-                    }.padding(16).frame(maxWidth: .infinity, height: 155).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                        }
+                    }.padding(16).frame(maxWidth: .infinity).frame(height: 155).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
@@ -530,7 +528,7 @@ struct ContentView: View {
                             Button { AppScanner.shared.launch(bundleID: "com.apple.Music") } label: { Image(systemName: "play.fill") }
                             Image(systemName: "forward.fill")
                         }.font(.body).foregroundColor(.white).frame(maxWidth: .infinity).padding(.top, 2)
-                    }.padding(16).frame(maxWidth: .infinity, height: 155).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    }.padding(16).frame(maxWidth: .infinity).frame(height: 155).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 }.padding(.horizontal, 20)
 
                 HStack(spacing: 16) {
