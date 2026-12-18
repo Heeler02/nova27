@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import MediaPlayer
 import CoreImage
 import CoreImage.CIFilterBuiltins
 
@@ -30,12 +29,9 @@ struct InstalledApp: Identifiable, Codable, Equatable {
 final class NowPlayingManager: ObservableObject {
     static let shared = NowPlayingManager()
 
-    final class NowPlayingManager: ObservableObject {
-    static let shared = NowPlayingManager()
-
     @Published var isPlaying: Bool = false
     @Published var trackTitle: String = "Not Playing"
-    @Published var artistName: String = "Media"
+    @Published var artistName: String = "YouTube & Apple Music"
     @Published var artwork: UIImage? = nil
 
     private var mrBundle: CFBundle?
@@ -71,7 +67,7 @@ final class NowPlayingManager: ObservableObject {
             guard let self = self else { return }
             if let title = info["kMRMediaRemoteNowPlayingInfoTitle"] as? String, !title.isEmpty {
                 self.trackTitle = title
-                self.artistName = (info["kMRMediaRemoteNowPlayingInfoArtist"] as? String) ?? "Playing"
+                self.artistName = (info["kMRMediaRemoteNowPlayingInfoArtist"] as? String) ?? "Now Playing"
                 if let artData = info["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data,
                    let img = UIImage(data: artData) {
                     self.artwork = img
@@ -80,7 +76,7 @@ final class NowPlayingManager: ObservableObject {
                 }
             } else {
                 self.trackTitle = "Not Playing"
-                self.artistName = "Apple Music & YouTube"
+                self.artistName = "YouTube & Apple Music"
                 self.artwork = nil
             }
         }
@@ -101,6 +97,7 @@ final class NowPlayingManager: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshState() }
     }
 }
+
 final class AppScanner: ObservableObject {
     static let shared = AppScanner()
     private var iconCache: [String: UIImage] = [:]
@@ -318,12 +315,12 @@ struct ContentView: View {
     @State private var allInstalledApps: [InstalledApp] = []
     @State private var homeApps: [InstalledApp] = []
 
-    private let homeStorageKey = "Nova27_SavedHomeApps_v17"
-    private let themeStorageKey = "Nova27_IconTheme_v17"
-    private let hueStorageKey = "Nova27_TintHue_v17"
-    private let redesignStorageKey = "Nova27_Use27Icons_v17"
-    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v17"
-    private let islandStorageKey = "Nova27_ShowIsland_v17"
+    private let homeStorageKey = "Nova27_SavedHomeApps_v18"
+    private let themeStorageKey = "Nova27_IconTheme_v18"
+    private let hueStorageKey = "Nova27_TintHue_v18"
+    private let redesignStorageKey = "Nova27_Use27Icons_v18"
+    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v18"
+    private let islandStorageKey = "Nova27_ShowIsland_v18"
 
     let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -409,6 +406,7 @@ struct ContentView: View {
         .onReceive(timer) { now in
             currentTime = now
             updateBattery()
+            music.refreshState()
             if islandTimerRunning && islandTimerSeconds > 0 {
                 islandTimerSeconds -= 1
                 if islandTimerSeconds == 0 { islandTimerRunning = false }
@@ -696,6 +694,345 @@ struct ContentView: View {
             }
         )
     }
+    var widgetsPage: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                HStack {
+                    Text("Widgets").font(.title2.bold())
+                    Spacer()
+                    Button { showCustomizeSheet = true } label: {
+                        Label("Customize", systemImage: "paintbrush.fill").font(.caption.bold()).padding(.horizontal, 12).padding(.vertical, 6).background(.ultraThinMaterial, in: Capsule())
+                    }
+                }.padding(.horizontal)
+
+                HStack(spacing: 14) {
+                    if let art = music.artwork {
+                        Image(uiImage: art).resizable().scaledToFill().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(LinearGradient(colors: [.pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 64, height: 64)
+                            .overlay(Image(systemName: "music.note").font(.title2).foregroundColor(.white))
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(music.trackTitle).font(.headline).lineLimit(1)
+                        Text(music.artistName).font(.caption).foregroundColor(.white.opacity(0.7)).lineLimit(1)
+                        HStack(spacing: 22) {
+                            Button { music.previousTrack() } label: { Image(systemName: "backward.fill") }
+                            Button { music.togglePlayPause() } label: { Image(systemName: music.isPlaying ? "pause.fill" : "play.fill") }
+                            Button { music.nextTrack() } label: { Image(systemName: "forward.fill") }
+                        }.font(.subheadline).foregroundColor(.white).padding(.top, 4)
+                    }
+                    Spacer()
+                    MusicVisualizerBars(isPlaying: music.isPlaying, tint: .pink)
+                }.padding(18).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous)).padding(.horizontal)
+
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Image(systemName: isCharging ? "bolt.fill" : "iphone").foregroundColor(isCharging ? .green : .cyan)
+                            Spacer()
+                            Text("\(batteryLevel)%").font(.title2.bold())
+                        }
+                        Spacer()
+                        ProgressView(value: Double(batteryLevel), total: 100).accentColor(isCharging ? .green : (iconTheme == .tinted ? activeTintColor : .cyan))
+                        Text(isCharging ? "Charging" : "iPhone Battery").font(.caption).foregroundColor(.white.opacity(0.75))
+                    }.padding(18).frame(height: 150).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Image(systemName: "square.grid.2x2.fill").foregroundColor(.purple)
+                            Spacer()
+                            Text("\(allInstalledApps.count)").font(.title2.bold())
+                        }
+                        Spacer()
+                        Text("Installed Apps").font(.subheadline.bold())
+                        Button("Open Library") { withAnimation { currentPage = 2 } }.font(.caption.bold()).foregroundColor(iconTheme == .tinted ? activeTintColor : .cyan)
+                    }.padding(18).frame(height: 150).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                }.padding(.horizontal)
+            }.padding(.top, 8)
+        }
+    }
+
+    var homeScreenPage: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                HStack(spacing: 14) {
+                    if let art = music.artwork {
+                        Image(uiImage: art).resizable().scaledToFill().frame(width: 54, height: 54).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(LinearGradient(colors: [.pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 54, height: 54)
+                            .overlay(Image(systemName: "music.note").font(.title3).foregroundColor(.white))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(music.trackTitle).font(.subheadline.bold()).foregroundColor(.white).lineLimit(1)
+                        Text(music.artistName).font(.caption2).foregroundColor(.white.opacity(0.65)).lineLimit(1)
+                    }
+                    Spacer()
+                    HStack(spacing: 16) {
+                        Button { music.previousTrack() } label: { Image(systemName: "backward.fill") }
+                        Button { music.togglePlayPause() } label: { Image(systemName: music.isPlaying ? "pause.fill" : "play.fill").font(.title3) }
+                        Button { music.nextTrack() } label: { Image(systemName: "forward.fill") }
+                    }.font(.subheadline).foregroundColor(.white)
+                }
+                .padding(14).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .padding(.horizontal, 18)
+
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 22) {
+                    ForEach(homeApps) { app in
+                        Button { AppScanner.shared.launch(bundleID: app.bundleID) } label: {
+                            VStack(spacing: 6) {
+                                ThemedAppIcon(bundleID: app.bundleID, fallbackName: app.name, theme: iconTheme, tintColor: activeTintColor, useiOS27Art: useiOS27Redesigns, size: 60, cornerRadius: 15)
+                                Text(app.name).font(.caption2).lineLimit(1).foregroundColor(.white)
+                            }
+                        }
+                        .contextMenu {
+                            Button { showCustomizeSheet = true } label: { Label("Edit Home Screen & Wallpaper", systemImage: "paintbrush") }
+                            Button(role: .destructive) { removeAppFromHome(app) } label: { Label("Remove from Home Screen", systemImage: "minus.circle") }
+                        }
+                    }
+                    Button { withAnimation { currentPage = 2 } } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: "plus").font(.title2.bold()).foregroundColor(.white.opacity(0.9)).frame(width: 60, height: 60).background(.ultraThinMaterial).clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            Text("Add Apps").font(.caption2).foregroundColor(.white.opacity(0.85))
+                        }
+                    }
+                }.padding(.horizontal, 18)
+            }.padding(.top, 10).padding(.bottom, 160)
+        }
+        .contentShape(Rectangle())
+        .onLongPressGesture(minimumDuration: 0.5) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            showCustomizeSheet = true
+        }
+    }
+
+    var appLibraryPage: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundColor(.white.opacity(0.75))
+                TextField("App Library (\(allInstalledApps.count) Apps)", text: \$searchText).foregroundColor(.white).autocapitalization(.none)
+                if !searchText.isEmpty {
+                    Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill").foregroundColor(.white.opacity(0.6)) }
+                }
+                Button { reloadApps() } label: { Image(systemName: "arrow.clockwise").foregroundColor(.white.opacity(0.8)) }
+            }.padding(12).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous)).padding(.horizontal)
+
+            ScrollView {
+                if searchText.isEmpty {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+                        ForEach(groupedCategories, id: \.0) { category, apps in
+                            VStack(alignment: .leading, spacing: 8) {
+                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                                    ForEach(apps.prefix(4)) { app in
+                                        Button { AppScanner.shared.launch(bundleID: app.bundleID) } label: {
+                                            ThemedAppIcon(bundleID: app.bundleID, fallbackName: app.name, theme: iconTheme, tintColor: activeTintColor, useiOS27Art: useiOS27Redesigns, size: 52, cornerRadius: 13)
+                                        }.contextMenu { appMembershipMenu(for: app) }
+                                    }
+                                }.padding(12).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                                Text(category).font(.caption.bold()).foregroundColor(.white.opacity(0.9)).padding(.leading, 6)
+                            }
+                        }
+                    }.padding(.horizontal)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(searchText.isEmpty ? "All Installed Apps" : "Search Results").font(.subheadline.bold()).foregroundColor(.white.opacity(0.85)).padding(.horizontal).padding(.top, 8)
+                    ForEach(filteredLibraryApps) { app in
+                        let isOnHome = homeApps.contains(app)
+                        HStack(spacing: 12) {
+                            Button { AppScanner.shared.launch(bundleID: app.bundleID) } label: {
+                                HStack(spacing: 12) {
+                                    ThemedAppIcon(bundleID: app.bundleID, fallbackName: app.name, theme: iconTheme, tintColor: activeTintColor, useiOS27Art: useiOS27Redesigns, size: 42, cornerRadius: 11)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(app.name).font(.subheadline.bold()).foregroundColor(.white)
+                                        Text(isOnHome ? "On Home Screen" : "App Library Only").font(.caption2).foregroundColor(isOnHome ? .cyan : .white.opacity(0.6))
+                                    }
+                                }
+                            }
+                            Spacer()
+                            Button {
+                                withAnimation { if isOnHome { removeAppFromHome(app) } else { addAppToHome(app) } }
+                            } label: {
+                                Image(systemName: isOnHome ? "checkmark.circle.fill" : "plus.circle.fill").font(.title2).foregroundColor(isOnHome ? .green : .white.opacity(0.85))
+                            }
+                        }.padding(10).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).padding(.horizontal)
+                    }
+                }.padding(.bottom, 12)
+            }
+        }
+    }
+
+    @ViewBuilder
+    func appMembershipMenu(for app: InstalledApp) -> some View {
+        if homeApps.contains(app) {
+            Button(role: .destructive) { removeAppFromHome(app) } label: { Label("Remove from Home Screen", systemImage: "minus.circle") }
+        } else {
+            Button { addAppToHome(app) } label: { Label("Add to Home Screen", systemImage: "plus.app") }
+        }
+    }
+
+    var floatingDock: some View {
+        HStack(spacing: 24) {
+            dockTile(bundleID: "com.apple.mobilephone", name: "Phone")
+            dockTile(bundleID: "com.apple.mobilesafari", name: "Safari")
+            dockTile(bundleID: "com.apple.MobileSMS", name: "Messages")
+            dockTile(bundleID: "com.apple.Music", name: "Music")
+        }
+        .padding(.horizontal, 22).padding(.vertical, 12).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous)).padding(.bottom, 10)
+        .onLongPressGesture(minimumDuration: 0.5) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            showCustomizeSheet = true
+        }
+    }
+
+    @ViewBuilder
+    var widgetBackground: some View {
+        switch iconTheme {
+        case .dark: Color.black.opacity(0.62).background(.ultraThinMaterial)
+        case .clear: Color.white.opacity(0.10).background(.ultraThinMaterial)
+        case .tinted: activeTintColor.opacity(0.15).background(.ultraThinMaterial)
+        case .standard: Color.white.opacity(0.16).background(.ultraThinMaterial)
+        }
+    }
+
+    func dockTile(bundleID: String, name: String) -> some View {
+        Button { AppScanner.shared.launch(bundleID: bundleID) } label: {
+            ThemedAppIcon(bundleID: bundleID, fallbackName: name, theme: iconTheme, tintColor: activeTintColor, useiOS27Art: useiOS27Redesigns, size: 54, cornerRadius: 14)
+        }
+    }
+
+    func addAppToHome(_ app: InstalledApp) { if !homeApps.contains(app) { homeApps.append(app); saveHomeApps() } }
+    func removeAppFromHome(_ app: InstalledApp) { homeApps.removeAll { \$0.id == app.id }; saveHomeApps() }
+    func saveHomeApps() { if let encoded = try? JSONEncoder().encode(homeApps) { UserDefaults.standard.set(encoded, forKey: homeStorageKey) } }
+
+    func savePreferences() {
+        UserDefaults.standard.set(iconTheme.rawValue, forKey: themeStorageKey)
+        UserDefaults.standard.set(tintHue, forKey: hueStorageKey)
+        UserDefaults.standard.set(useiOS27Redesigns, forKey: redesignStorageKey)
+        UserDefaults.standard.set(wallpaperPreset.rawValue, forKey: wallpaperPresetKey)
+        UserDefaults.standard.set(showDynamicIsland, forKey: islandStorageKey)
+    }
+
+    func loadState() {
+        if let savedTheme = UserDefaults.standard.string(forKey: themeStorageKey), let parsed = HomeIconTheme(rawValue: savedTheme) { iconTheme = parsed }
+        if UserDefaults.standard.object(forKey: hueStorageKey) != nil { tintHue = UserDefaults.standard.double(forKey: hueStorageKey) }
+        if UserDefaults.standard.object(forKey: redesignStorageKey) != nil { useiOS27Redesigns = UserDefaults.standard.bool(forKey: redesignStorageKey) }
+        if UserDefaults.standard.object(forKey: islandStorageKey) != nil { showDynamicIsland = UserDefaults.standard.bool(forKey: islandStorageKey) }
+        if let savedWP = UserDefaults.standard.string(forKey: wallpaperPresetKey), let parsedWP = WallpaperPreset(rawValue: savedWP) { wallpaperPreset = parsedWP }
+        customWallpaperImage = AppScanner.shared.loadWallpaperImage()
+        if let data = UserDefaults.standard.data(forKey: homeStorageKey), let decoded = try? JSONDecoder().decode([InstalledApp].self, from: data) {
+            homeApps = decoded; return
+        }
+        let defaults = ["com.apple.camera", "com.apple.mobileslideshow", "com.apple.Maps", "com.apple.Preferences", "com.apple.AppStore", "com.apple.Music", "com.apple.mobilenotes", "com.apple.weather"]
+        homeApps = allInstalledApps.filter { defaults.contains(\$0.bundleID) }
+    }
+}
+
+struct CustomizeHomeSheet: View {
+    let homeApps: [InstalledApp]
+    @Binding var iconTheme: HomeIconTheme
+    @Binding var useiOS27Redesigns: Bool
+    @Binding var showDynamicIsland: Bool
+    @Binding var tintHue: Double
+    @Binding var tintSaturation: Double
+    @Binding var darkWallpaperDim: Bool
+    @Binding var wallpaperPreset: WallpaperPreset
+    @Binding var customWallpaperImage: UIImage?
+    let activeTintColor: Color
+    let onSave: () -> Void
+    @Environment(\.presentationMode) var presentationMode
+    @State private var showPhotoPicker = false
+    @State private var pickedPhoto: UIImage?
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section("Icon Appearance") {
+                    HStack(spacing: 16) {
+                        Spacer()
+                        ForEach(homeApps.prefix(4)) { app in
+                            ThemedAppIcon(bundleID: app.bundleID, fallbackName: app.name, theme: iconTheme, tintColor: activeTintColor, useiOS27Art: useiOS27Redesigns, size: 54, cornerRadius: 14)
+                        }
+                        Spacer()
+                    }.padding(.vertical, 6)
+
+                    Picker("Style", selection: \$iconTheme) {
+                        ForEach(HomeIconTheme.allCases, id: \.self) { Text(\$0.rawValue).tag(\$0) }
+                    }.pickerStyle(.segmented).onChange(of: iconTheme) { _ in onSave() }
+
+                    Toggle("iOS 27 Redesigned Apple Icons", isOn: \$useiOS27Redesigns).onChange(of: useiOS27Redesigns) { _ in onSave() }
+                    Toggle("Show Dynamic Island", isOn: \$showDynamicIsland).onChange(of: showDynamicIsland) { _ in onSave() }
+
+                    if iconTheme == .tinted {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Tint Hue").font(.caption.bold())
+                            Slider(value: \$tintHue, in: 0...1).accentColor(activeTintColor).onChange(of: tintHue) { _ in onSave() }
+                            Text("Intensity").font(.caption.bold())
+                            Slider(value: \$tintSaturation, in: 0.2...1.0).accentColor(activeTintColor).onChange(of: tintSaturation) { _ in onSave() }
+                        }
+                    }
+                }
+                Section("Wallpaper") {
+                    Picker("Background", selection: \$wallpaperPreset) {
+                        ForEach(WallpaperPreset.allCases, id: \.self) { Text(\$0.rawValue).tag(\$0) }
+                    }.onChange(of: wallpaperPreset) { newVal in
+                        if newVal == .customPhoto && customWallpaperImage == nil { showPhotoPicker = true }
+                        onSave()
+                    }
+                    Button { showPhotoPicker = true } label: { Label("Choose Wallpaper from Photos", systemImage: "photo.on.rectangle.angled") }
+                    Toggle("Dim Wallpaper for Contrast", isOn: \$darkWallpaperDim)
+                }
+            }
+            .navigationTitle("Customize Nova 27").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { presentationMode.wrappedValue.dismiss() } }
+            .sheet(isPresented: showPhotoPicker) WallpaperImagePicker(image: pickedPhoto) }
+            .onChange(of: pickedPhoto) { newImg in
+                if let img = newImg {
+                    customWallpaperImage = img; wallpaperPreset = .customPhoto
+                    AppScanner.shared.saveWallpaperImage(img); onSave()
+                }
+            }
+        }
+    }
+}
+
+struct WallpaperImagePicker: UIViewControllerRepresentable {
+    @Binding var image: UIImage?
+    @Environment(\.presentationMode) var presentationMode
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController(); picker.delegate = context.coordinator; return picker
+    }
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: WallpaperImagePicker
+        init(_ parent: WallpaperImagePicker) { self.parent = parent }
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let uiImage = info[.originalImage] as? UIImage { parent.image = uiImage }
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+    }
+}
+
+struct iOS27IconSpec {
+    let symbol: String; let topColor: Color; let bottomColor: Color; let darkNeonColor: Color; let symbolColor: Color
+}
+
+func getiOS27Spec(for bundleID: String) -> iOS27IconSpec? {
+    switch bundleID {
+    case "com.apple.camera": return iOS27IconSpec(symbol: "camera.aperture", topColor: Color(red: 0.25, green: 0.27, blue: 0.32), bottomColor: Color(red: 0.10, green: 0.11, blue: 0.14), darkNeonColor: .cyan, symbolColor: .white)
+    case "com.apple.mobileslideshow": return iOS27IconSpec(symbol: "camera.macro", topColor: Color(red: 0.96, green: 0.97, blue: 1.0), bottomColor: Color(red: 0.82, green: 0.88, blue: 0.98), darkNeonColor: Color(red: 1.0, green: 0.36, blue: 0.62), symbolColor: Color(red: 0.95, green: 0.32, blue: 0.55))
+    case "com.apple.Preferences": return iOS27IconSpec(symbol: "gearshape.2.fill", topColor: Color(red: 0.48, green: 0.52, blue: 0.58), bottomColor: Color(red: 0.22, green: 0.24, blue: 0.28), darkNeonColor: Color(red: 0.72, green: 0.78, blue: 0.86), symbolColor: .white)
+    case "com.apple.mobilesafari": return iOS27IconSpec(symbol: "safari.fill", topColor: Color(red: 0.15, green: 0.72, blue: 0.98), bottomColor: Color(red: 0.08, green: 0.36, blue: 0.88), darkNeonColor: Color(red: 0.22, green: 0.76, blue: 1.0), symbolColor: .white)
+    case "com.apple.MobileSMS": return iOS27IconSpec(symbol: "bubble.left.and.bubble.right.fill", topColor: Color(red: 0.24, green: 0.92, blue: 0.48), bottomColor: Color(red: 0.08, green: 0.68, blue: 0.30), darkNeonColor: Color(red: 0.26, green: 0.96, blue: 0.50), symbolColor: .white)
+    case "com.apple.mobilephone": return iOS27IconSpec(symbol: "phone.fill", topColor: Color(red: 0.22, green: 0.90, blue: 0.45), bottomColor: Color(red: 0.07, green: 0.65, blue: 0.28), darkNeonColor: Color(red: 0.26, green: 0.96, blue: 0.50), symbolColor: .white)
+    case "com.apple.Music": return iOS27IconSpec(symbol: "music.note", topColor: Color(red: 0.98, green: 0.28, blue: 0.45), bottomColor: Color(red: 0.85, green: 0.10, blue: 0.30), darkNeonColor: Color(red: 1.0, green: 0.30, blue: 0.48), symbolColor: .white)
+    case "com.apple.Maps": return iOS27IconSpec(symbol: "location.north.circle.fill", topColor: Color(red: 0.22, green: 0.82, blue: 0.58), bottomColor: Color(red: 0.12, green: 0.52, blue: 0.88), darkNeonColor: Color(red: 0.28, green: 0.88, blue: 0.65), symbolColor: .white)
+    case "com.apple.AppStore": return iOS27IconSpec(symbol: "swift", topColor: Color(red: 0.16, green: 0.68, blue: 0.98), bottomColor: Color(red: 0.10, green: 0.35, blue: 0.85), darkNeonColor: Color(red: 0.24, green: 0.72, blue: 1.0), symbolColor: .white)
+    case "com.apple.mobilenotes": return iOS27IconSpec(symbol: "note.text", topColor: Color(red: 0.98, green: 0.82, blue: 0.20), bottomColor: Color(red: 0.95, green: 0.65, blue: 0.
     var widgetsPage: some View {
         ScrollView {
             VStack(spacing: 16) {
