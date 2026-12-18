@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import MediaPlayer
 import CoreImage
 import CoreImage.CIFilterBuiltins
 
@@ -26,6 +27,59 @@ struct InstalledApp: Identifiable, Codable, Equatable {
     let category: String
 }
 
+final class NowPlayingManager: ObservableObject {
+    static let shared = NowPlayingManager()
+    private let player = MPMusicPlayerController.systemMusicPlayer
+
+    @Published var isPlaying: Bool = false
+    @Published var trackTitle: String = "Not Playing"
+    @Published var artistName: String = "Apple Music"
+    @Published var artwork: UIImage? = nil
+
+    init() {
+        player.beginGeneratingPlaybackNotifications()
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshState), name: .MPMusicPlayerControllerPlaybackStateDidChange, object: player)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshState), name: .MPMusicPlayerControllerNowPlayingItemDidChange, object: player)
+        refreshState()
+    }
+
+    @objc func refreshState() {
+        DispatchQueue.main.async {
+            self.isPlaying = (self.player.playbackState == .playing)
+            if let item = self.player.nowPlayingItem {
+                self.trackTitle = item.title ?? "Unknown Track"
+                self.artistName = item.artist ?? "Apple Music"
+                self.artwork = item.artwork?.image(at: CGSize(width: 240, height: 240))
+            } else {
+                self.trackTitle = "Not Playing"
+                self.artistName = "Apple Music"
+                self.artwork = nil
+            }
+        }
+    }
+
+    func togglePlayPause() {
+        if player.playbackState == .playing {
+            player.pause()
+        } else if player.nowPlayingItem != nil {
+            player.play()
+        } else {
+            AppScanner.shared.launch(bundleID: "com.apple.Music")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.refreshState() }
+    }
+
+    func nextTrack() {
+        player.skipToNextItem()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.refreshState() }
+    }
+
+    func previousTrack() {
+        player.skipToPreviousItem()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.refreshState() }
+    }
+}
+
 final class AppScanner: ObservableObject {
     static let shared = AppScanner()
     private var iconCache: [String: UIImage] = [:]
@@ -36,19 +90,24 @@ final class AppScanner: ObservableObject {
     @Published var iconRefreshTrigger = UUID()
 
     func getAllInstalledApps() -> [InstalledApp] {
-        guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
-              let workspace = workspaceClass.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject else {
-            return fallbackApps()
-        }
-
         var proxies: [NSObject] = []
-        if let list1 = workspace.perform(NSSelectorFromString("allInstalledApplications"))?.takeUnretainedValue() as? [NSObject], !list1.isEmpty {
-            proxies = list1
-        } else if let list2 = workspace.perform(NSSelectorFromString("allApplications"))?.takeUnretainedValue() as? [NSObject], !list2.isEmpty {
-            proxies = list2
+        if let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
+           let workspace = workspaceClass.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject {
+            if let list1 = workspace.perform(NSSelectorFromString("allInstalledApplications"))?.takeUnretainedValue() as? [NSObject] {
+                proxies.append(contentsOf: list1)
+            }
+            if proxies.isEmpty, let list2 = workspace.perform(NSSelectorFromString("allApplications"))?.takeUnretainedValue() as? [NSObject] {
+                proxies.append(contentsOf: list2)
+            }
+            let typeSel = NSSelectorFromString("applicationsOfType:")
+            if workspace.responds(to: typeSel) {
+                typealias TypeMethod = @convention(c) (AnyObject, Selector, UInt) -> [NSObject]?
+                let imp = workspace.method(for: typeSel)
+                let method = unsafeBitCast(imp, to: TypeMethod.self)
+                if let userApps = method(workspace, typeSel, 0) { proxies.append(contentsOf: userApps) }
+                if let sysApps = method(workspace, typeSel, 1) { proxies.append(contentsOf: sysApps) }
+            }
         }
-
-        if proxies.isEmpty { return fallbackApps() }
 
         var results: [InstalledApp] = []
         var seenIDs = Set<String>()
@@ -62,7 +121,7 @@ final class AppScanner: ObservableObject {
             if appType == "Internal" || appType == "Hidden" { continue }
 
             seenIDs.insert(bundleID)
-            let isSys = (appType == "System")
+            let isSys = (appType == "System" || bundleID.hasPrefix("com.apple."))
             results.append(InstalledApp(
                 name: localizedName,
                 bundleID: bundleID,
@@ -71,33 +130,23 @@ final class AppScanner: ObservableObject {
             ))
         }
 
+        if results.isEmpty { return fallbackApps() }
         return results.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     private func fallbackApps() -> [InstalledApp] {
         let common: [(String, String, Bool)] = [
-            ("App Store", "com.apple.AppStore", true),
-            ("Calendar", "com.apple.mobilecal", true),
-            ("Camera", "com.apple.camera", true),
-            ("Clock", "com.apple.mobiletimer", true),
-            ("FaceTime", "com.apple.facetime", true),
-            ("Files", "com.apple.DocumentsApp", true),
-            ("Health", "com.apple.Health", true),
-            ("Mail", "com.apple.mobilemail", true),
-            ("Maps", "com.apple.Maps", true),
-            ("Messages", "com.apple.MobileSMS", true),
-            ("Music", "com.apple.Music", true),
-            ("Notes", "com.apple.mobilenotes", true),
-            ("Phone", "com.apple.mobilephone", true),
-            ("Photos", "com.apple.mobileslideshow", true),
-            ("Safari", "com.apple.mobilesafari", true),
-            ("Settings", "com.apple.Preferences", true),
-            ("Shortcuts", "com.apple.shortcuts", true),
-            ("Weather", "com.apple.weather", true)
+            ("App Store", "com.apple.AppStore", true), ("Calendar", "com.apple.mobilecal", true),
+            ("Camera", "com.apple.camera", true), ("Clock", "com.apple.mobiletimer", true),
+            ("FaceTime", "com.apple.facetime", true), ("Files", "com.apple.DocumentsApp", true),
+            ("Health", "com.apple.Health", true), ("Mail", "com.apple.mobilemail", true),
+            ("Maps", "com.apple.Maps", true), ("Messages", "com.apple.MobileSMS", true),
+            ("Music", "com.apple.Music", true), ("Notes", "com.apple.mobilenotes", true),
+            ("Phone", "com.apple.mobilephone", true), ("Photos", "com.apple.mobileslideshow", true),
+            ("Safari", "com.apple.mobilesafari", true), ("Settings", "com.apple.Preferences", true),
+            ("Shortcuts", "com.apple.shortcuts", true), ("Weather", "com.apple.weather", true)
         ]
-        return common.map {
-            InstalledApp(name: $0.0, bundleID: $0.1, isSystem: $0.2, category: categorize(bundleID: $0.1, isSystem: $0.2))
-        }
+        return common.map { InstalledApp(name: $0.0, bundleID: $0.1, isSystem: $0.2, category: categorize(bundleID: $0.1, isSystem: $0.2)) }
     }
 
     private func categorize(bundleID: String, isSystem: Bool) -> String {
@@ -105,10 +154,10 @@ final class AppScanner: ObservableObject {
         if lower.contains("sms") || lower.contains("mail") || lower.contains("safari") || lower.contains("discord") || lower.contains("instagram") || lower.contains("twitter") || lower.contains("whatsapp") || lower.contains("reddit") || lower.contains("snapchat") || lower.contains("tiktok") || lower.contains("facetime") {
             return "Social & Web"
         }
-        if lower.contains("camera") || lower.contains("photo") || lower.contains("music") || lower.contains("youtube") || lower.contains("spotify") || lower.contains("tv") || lower.contains("podcast") || lower.contains("netflix") || lower.contains("game") || lower.contains("roblox") || lower.contains("recroom") {
+        if lower.contains("camera") || lower.contains("photo") || lower.contains("music") || lower.contains("youtube") || lower.contains("spotify") || lower.contains("tv") || lower.contains("podcast") || lower.contains("netflix") || lower.contains("game") || lower.contains("roblox") || lower.contains("recroom") || lower.contains("uyou") {
             return "Media & Games"
         }
-        return isSystem ? "Apple & System" : "Apps & Utilities"
+        return isSystem ? "Apple & System" : "TrollStore & Apps"
     }
 
     func getRealIcon(for bundleID: String) -> UIImage? {
@@ -129,19 +178,14 @@ final class AppScanner: ObservableObject {
 
     private func fetchFromAppleAppStore(bundleID: String) {
         let endpoint = "https://" + "apple.com" + bundleID
-        guard !bundleID.hasPrefix("com.apple."),
-              !appStoreFetchInProgress.contains(bundleID),
-              let lookupURL = URL(string: endpoint) else { return }
-
+        guard !bundleID.hasPrefix("com.apple."), !appStoreFetchInProgress.contains(bundleID), let lookupURL = URL(string: endpoint) else { return }
         appStoreFetchInProgress.insert(bundleID)
         URLSession.shared.dataTask(with: lookupURL) { [weak self] data, _, _ in
             guard let self = self, let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let results = json["results"] as? [[String: Any]],
-                  let first = results.first,
+                  let results = json["results"] as? [[String: Any]], let first = results.first,
                   let artStr = (first["artworkUrl512"] as? String) ?? (first["artworkUrl100"] as? String),
                   let artURL = URL(string: artStr) else { return }
-
             URLSession.shared.dataTask(with: artURL) { imgData, _, _ in
                 guard let imgData = imgData, let downloaded = UIImage(data: imgData) else { return }
                 DispatchQueue.main.async {
@@ -158,11 +202,8 @@ final class AppScanner: ObservableObject {
         guard let raw = getRealIcon(for: bundleID), let ciInput = CIImage(image: raw) else { return nil }
         let colorFilter = CIFilter.colorControls()
         colorFilter.inputImage = ciInput
-        colorFilter.saturation = 1.65
-        colorFilter.contrast = 1.65
-        colorFilter.brightness = -0.22
-        guard let output = colorFilter.outputImage,
-              let cgImg = ciContext.createCGImage(output, from: output.extent) else { return raw }
+        colorFilter.saturation = 1.65; colorFilter.contrast = 1.65; colorFilter.brightness = -0.22
+        guard let output = colorFilter.outputImage, let cgImg = ciContext.createCGImage(output, from: output.extent) else { return raw }
         let processed = UIImage(cgImage: cgImg, scale: raw.scale, orientation: raw.imageOrientation)
         darkGlyphCache[bundleID] = processed
         return processed
@@ -172,26 +213,39 @@ final class AppScanner: ObservableObject {
         guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
               let workspace = workspaceClass.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject else { return }
         let selector = NSSelectorFromString("openApplicationWithBundleID:")
-        if workspace.responds(to: selector) {
-            workspace.perform(selector, with: bundleID)
-        }
+        if workspace.responds(to: selector) { workspace.perform(selector, with: bundleID) }
     }
 
     func saveWallpaperImage(_ image: UIImage) {
-        guard let data = image.jpegData(compressionQuality: 0.9),
-              let url = wallpaperFileURL() else { return }
+        guard let data = image.jpegData(compressionQuality: 0.9), let url = wallpaperFileURL() else { return }
         try? data.write(to: url)
     }
 
     func loadWallpaperImage() -> UIImage? {
-        guard let url = wallpaperFileURL(),
-              let data = try? Data(contentsOf: url) else { return nil }
+        guard let url = wallpaperFileURL(), let data = try? Data(contentsOf: url) else { return nil }
         return UIImage(data: data)
     }
 
     private func wallpaperFileURL() -> URL? {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("Nova27_CustomWallpaper.jpg")
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("Nova27_CustomWallpaper.jpg")
+    }
+}
+
+struct MusicVisualizerBars: View {
+    let isPlaying: Bool
+    let tint: Color
+    @State private var phase = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(0..<4, id: \.self) { idx in
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(tint)
+                    .frame(width: 2.2, height: isPlaying ? (phase ? [12, 6, 14, 8][idx] : [5, 13, 7, 12][idx]) : 4)
+            }
+        }
+        .animation(isPlaying ? .easeInOut(duration: 0.42).repeatForever(autoreverses: true) : .default, value: phase)
+        .onAppear { phase = true }
     }
 }
 
@@ -205,9 +259,9 @@ struct Nova27App: App {
         }
     }
 }
-
 struct ContentView: View {
     @ObservedObject private var scanner = AppScanner.shared
+    @ObservedObject private var music = NowPlayingManager.shared
 
     @State private var isLocked = true
     @State private var unlockDragOffset: CGFloat = 0
@@ -243,12 +297,12 @@ struct ContentView: View {
     @State private var allInstalledApps: [InstalledApp] = []
     @State private var homeApps: [InstalledApp] = []
 
-    private let homeStorageKey = "Nova27_SavedHomeApps_v14"
-    private let themeStorageKey = "Nova27_IconTheme_v14"
-    private let hueStorageKey = "Nova27_TintHue_v14"
-    private let redesignStorageKey = "Nova27_Use27Icons_v14"
-    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v14"
-    private let islandStorageKey = "Nova27_ShowIsland_v14"
+    private let homeStorageKey = "Nova27_SavedHomeApps_v16"
+    private let themeStorageKey = "Nova27_IconTheme_v16"
+    private let hueStorageKey = "Nova27_TintHue_v16"
+    private let redesignStorageKey = "Nova27_Use27Icons_v16"
+    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v16"
+    private let islandStorageKey = "Nova27_ShowIsland_v16"
 
     let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -264,7 +318,7 @@ struct ContentView: View {
 
     var groupedCategories: [(String, [InstalledApp])] {
         let groups = Dictionary(grouping: allInstalledApps, by: { $0.category })
-        let order = ["Social & Web", "Media & Games", "Apps & Utilities", "Apple & System"]
+        let order = ["Social & Web", "Media & Games", "TrollStore & Apps", "Apple & System"]
         return order.compactMap { key in
             guard let items = groups[key], !items.isEmpty else { return nil }
             return (key, items)
@@ -296,23 +350,17 @@ struct ContentView: View {
                     .tabViewStyle(.page(indexDisplayMode: .never))
 
                     HStack(spacing: 8) {
-                        Image(systemName: "rectangle.grid.1x2.fill")
-                            .font(.system(size: 9))
+                        Image(systemName: "rectangle.grid.1x2.fill").font(.system(size: 9))
                             .foregroundColor(currentPage == 0 ? .white : .white.opacity(0.35))
                             .onTapGesture { withAnimation { currentPage = 0 } }
-                        Circle()
-                            .fill(currentPage == 1 ? Color.white : Color.white.opacity(0.35))
-                            .frame(width: 7, height: 7)
+                        Circle().fill(currentPage == 1 ? Color.white : Color.white.opacity(0.35)).frame(width: 7, height: 7)
                             .onTapGesture { withAnimation { currentPage = 1 } }
-                        Image(systemName: "square.grid.2x2.fill")
-                            .font(.system(size: 9))
+                        Image(systemName: "square.grid.2x2.fill").font(.system(size: 9))
                             .foregroundColor(currentPage == 2 ? .white : .white.opacity(0.35))
                             .onTapGesture { withAnimation { currentPage = 2 } }
                     }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 14)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.bottom, 8)
+                    .padding(.vertical, 6).padding(.horizontal, 14)
+                    .background(.ultraThinMaterial, in: Capsule()).padding(.bottom, 8)
 
                     floatingDock
                 }
@@ -327,9 +375,7 @@ struct ContentView: View {
             }
 
             if showControlCenter {
-                controlCenterOverlay
-                    .transition(.opacity.combined(with: .scale(scale: 1.05)))
-                    .zIndex(50)
+                controlCenterOverlay.transition(.opacity.combined(with: .scale(scale: 1.05))).zIndex(50)
             }
         }
         .id(scanner.iconRefreshTrigger)
@@ -337,6 +383,7 @@ struct ContentView: View {
             UIDevice.current.isBatteryMonitoringEnabled = true
             updateBattery()
             reloadApps()
+            music.refreshState()
         }
         .onReceive(timer) { now in
             currentTime = now
@@ -348,17 +395,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showCustomizeSheet) {
             CustomizeHomeSheet(
-                homeApps: homeApps,
-                iconTheme: $iconTheme,
-                useiOS27Redesigns: $useiOS27Redesigns,
-                showDynamicIsland: $showDynamicIsland,
-                tintHue: $tintHue,
-                tintSaturation: $tintSaturation,
-                darkWallpaperDim: $darkWallpaperDim,
-                wallpaperPreset: $wallpaperPreset,
-                customWallpaperImage: $customWallpaperImage,
-                activeTintColor: activeTintColor,
-                onSave: savePreferences
+                homeApps: homeApps, iconTheme: $iconTheme, useiOS27Redesigns: $useiOS27Redesigns,
+                showDynamicIsland: $showDynamicIsland, tintHue: $tintHue, tintSaturation: $tintSaturation,
+                darkWallpaperDim: $darkWallpaperDim, wallpaperPreset: $wallpaperPreset,
+                customWallpaperImage: $customWallpaperImage, activeTintColor: activeTintColor, onSave: savePreferences
             )
         }
     }
@@ -366,11 +406,7 @@ struct ContentView: View {
     @ViewBuilder
     var wallpaperLayer: some View {
         if wallpaperPreset == .customPhoto, let customImg = customWallpaperImage {
-            Image(uiImage: customImg)
-                .resizable()
-                .scaledToFill()
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                .clipped()
+            Image(uiImage: customImg).resizable().scaledToFill().frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity).clipped()
         } else {
             switch wallpaperPreset {
             case .liquidBlue, .customPhoto:
@@ -396,12 +432,11 @@ struct ContentView: View {
         let state = UIDevice.current.batteryState
         isCharging = (state == .charging || state == .full)
     }
+
     var topDynamicIslandBar: some View {
         HStack(alignment: .top) {
             Text(currentTime, style: .time)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 68, alignment: .leading)
-                .padding(.top, 6)
+                .font(.system(size: 14, weight: .semibold)).frame(width: 68, alignment: .leading).padding(.top, 6)
             Spacer()
             if showDynamicIsland {
                 Button {
@@ -410,7 +445,15 @@ struct ContentView: View {
                     VStack(spacing: 12) {
                         if !islandExpanded {
                             HStack(spacing: 8) {
-                                if islandTimerSeconds > 0 {
+                                if music.isPlaying || music.artwork != nil {
+                                    if let art = music.artwork {
+                                        Image(uiImage: art).resizable().scaledToFill().frame(width: 18, height: 18).clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    } else {
+                                        Image(systemName: "music.note").font(.system(size: 11, weight: .bold)).foregroundColor(.pink)
+                                    }
+                                    Spacer()
+                                    MusicVisualizerBars(isPlaying: music.isPlaying, tint: iconTheme == .tinted ? activeTintColor : .pink)
+                                } else if islandTimerSeconds > 0 {
                                     Image(systemName: "timer").font(.system(size: 11, weight: .bold)).foregroundColor(.orange)
                                     Spacer()
                                     Text(formattedIslandTimer).font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(.orange)
@@ -425,26 +468,32 @@ struct ContentView: View {
                                 }
                             }
                             .padding(.horizontal, 12)
-                            .frame(width: islandTimerSeconds > 0 ? 132 : 114, height: 30)
+                            .frame(width: (music.isPlaying || islandTimerSeconds > 0) ? 142 : 114, height: 30)
                         } else {
                             VStack(spacing: 14) {
                                 HStack(spacing: 12) {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(LinearGradient(colors: [isCharging ? .green : (iconTheme == .tinted ? activeTintColor : .cyan), .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                        .frame(width: 44, height: 44)
-                                        .overlay(Image(systemName: isCharging ? "bolt.fill" : "applelogo").foregroundColor(.white))
+                                    if let art = music.artwork {
+                                        Image(uiImage: art).resizable().scaledToFill().frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(LinearGradient(colors: [.pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                            .frame(width: 48, height: 48)
+                                            .overlay(Image(systemName: "music.note").foregroundColor(.white))
+                                    }
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(islandTimerSeconds > 0 ? "Timer • \(formattedIslandTimer)" : "Nova 27 • \(batteryLevel)%").font(.subheadline.bold()).foregroundColor(.white)
-                                        Text("\(allInstalledApps.count) Apps • \(iconTheme.rawValue)").font(.caption2).foregroundColor(.white.opacity(0.65))
+                                        Text(music.trackTitle).font(.subheadline.bold()).foregroundColor(.white).lineLimit(1)
+                                        Text(music.artistName).font(.caption2).foregroundColor(.white.opacity(0.65)).lineLimit(1)
                                     }
                                     Spacer()
-                                    Button {
-                                        if islandTimerSeconds == 0 { islandTimerSeconds = 60; islandTimerRunning = true }
-                                        else { islandTimerRunning.toggle() }
-                                    } label: {
-                                        Image(systemName: islandTimerRunning ? "pause.circle.fill" : "timer.circle.fill").font(.title2).foregroundColor(.orange)
-                                    }
+                                    MusicVisualizerBars(isPlaying: music.isPlaying, tint: .pink)
                                 }
+
+                                HStack(spacing: 28) {
+                                    Button { music.previousTrack() } label: { Image(systemName: "backward.fill").font(.title3) }
+                                    Button { music.togglePlayPause() } label: { Image(systemName: music.isPlaying ? "pause.fill" : "play.fill").font(.title2) }
+                                    Button { music.nextTrack() } label: { Image(systemName: "forward.fill").font(.title3) }
+                                }.foregroundColor(.white)
+
                                 HStack(spacing: 10) {
                                     Button { islandExpanded = false; showCustomizeSheet = true } label: {
                                         Label("Style", systemImage: "paintbrush.fill").font(.caption.bold()).frame(maxWidth: .infinity).padding(.vertical, 8).background(Color.white.opacity(0.14), in: Capsule())
@@ -473,10 +522,8 @@ struct ContentView: View {
                     Image(systemName: ccWifi ? "wifi" : "wifi.slash")
                     Image(systemName: isCharging ? "battery.100.bolt" : "battery.100")
                 }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(isCharging ? .green : .white)
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(Color.white.opacity(0.10), in: Capsule())
+                .font(.system(size: 12, weight: .semibold)).foregroundColor(isCharging ? .green : .white)
+                .padding(.horizontal, 8).padding(.vertical, 5).background(Color.white.opacity(0.10), in: Capsule())
             }
             .frame(width: 68, alignment: .trailing).padding(.top, 2)
         }
@@ -514,19 +561,23 @@ struct ContentView: View {
                         }
                     }.padding(16).frame(maxWidth: .infinity).frame(height: 155).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
 
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Image(systemName: "music.note").font(.caption.bold()).padding(8).background(Color.pink.opacity(0.3), in: Circle())
+                            if let art = music.artwork {
+                                Image(uiImage: art).resizable().scaledToFill().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            } else {
+                                Image(systemName: "music.note").font(.caption.bold()).padding(8).background(Color.pink.opacity(0.3), in: Circle())
+                            }
                             Spacer()
-                            Image(systemName: "airplayaudio").font(.caption).foregroundColor(.white.opacity(0.65))
+                            MusicVisualizerBars(isPlaying: music.isPlaying, tint: .pink)
                         }
                         Spacer()
-                        Text("Not Playing").font(.subheadline.bold())
-                        Text("Apple Music").font(.caption2).foregroundColor(.white.opacity(0.6))
+                        Text(music.trackTitle).font(.subheadline.bold()).lineLimit(1)
+                        Text(music.artistName).font(.caption2).foregroundColor(.white.opacity(0.6)).lineLimit(1)
                         HStack(spacing: 20) {
-                            Image(systemName: "backward.fill")
-                            Button { AppScanner.shared.launch(bundleID: "com.apple.Music") } label: { Image(systemName: "play.fill") }
-                            Image(systemName: "forward.fill")
+                            Button { music.previousTrack() } label: { Image(systemName: "backward.fill") }
+                            Button { music.togglePlayPause() } label: { Image(systemName: music.isPlaying ? "pause.fill" : "play.fill") }
+                            Button { music.nextTrack() } label: { Image(systemName: "forward.fill") }
                         }.font(.body).foregroundColor(.white).frame(maxWidth: .infinity).padding(.top, 2)
                     }.padding(16).frame(maxWidth: .infinity).frame(height: 155).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 }.padding(.horizontal, 20)
@@ -613,22 +664,17 @@ struct ContentView: View {
                 Capsule().fill(Color.white.opacity(0.9)).frame(width: 135, height: 5).padding(.bottom, 12)
             }
             .frame(maxWidth: .infinity).contentShape(Rectangle())
-            .gesture(DragGesture()
-                .onChanged { if $0.translation.height < 0 { unlockDragOffset = $0.translation.height } }
-                .onEnded {
-                    if $0.translation.height < -90 { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { isLocked = false; unlockDragOffset = 0 } }
-                    else { withAnimation(.spring()) { unlockDragOffset = 0 } }
-                }
-            )
             .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { isLocked = false } }
         }
         .contentShape(Rectangle())
-        .onLongPressGesture(minimumDuration: 0.55) {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            showCustomizeSheet = true
-        }
+        .gesture(DragGesture(minimumDistance: 15)
+            .onChanged { if $0.translation.height < 0 { unlockDragOffset = $0.translation.height } }
+            .onEnded {
+                if $0.translation.height < -70 { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { isLocked = false; unlockDragOffset = 0 } }
+                else { withAnimation(.spring()) { unlockDragOffset = 0 } }
+            }
+        )
     }
-
     var widgetsPage: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -640,18 +686,27 @@ struct ContentView: View {
                     }
                 }.padding(.horizontal)
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(currentTime, style: .date).font(.subheadline.bold()).foregroundColor(iconTheme == .tinted ? activeTintColor : .cyan)
-                        Text(currentTime, style: .time).font(.system(size: 40, weight: .bold, design: .rounded))
-                        Text("Hold Home Screen to Customize").font(.caption).foregroundColor(.white.opacity(0.75))
+                HStack(spacing: 14) {
+                    if let art = music.artwork {
+                        Image(uiImage: art).resizable().scaledToFill().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(LinearGradient(colors: [.pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 64, height: 64)
+                            .overlay(Image(systemName: "music.note").font(.title2).foregroundColor(.white))
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(music.trackTitle).font(.headline).lineLimit(1)
+                        Text(music.artistName).font(.caption).foregroundColor(.white.opacity(0.7)).lineLimit(1)
+                        HStack(spacing: 22) {
+                            Button { music.previousTrack() } label: { Image(systemName: "backward.fill") }
+                            Button { music.togglePlayPause() } label: { Image(systemName: music.isPlaying ? "pause.fill" : "play.fill") }
+                            Button { music.nextTrack() } label: { Image(systemName: "forward.fill") }
+                        }.font(.subheadline).foregroundColor(.white).padding(.top, 4)
                     }
                     Spacer()
-                    VStack(alignment: .trailing, spacing: 6) {
-                        Image(systemName: "cloud.sun.fill").font(.system(size: 34)).foregroundColor(.yellow)
-                        Text("68°").font(.title2.bold())
-                    }
-                }.padding(20).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous)).padding(.horizontal)
+                    MusicVisualizerBars(isPlaying: music.isPlaying, tint: .pink)
+                }.padding(18).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous)).padding(.horizontal)
 
                 HStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -682,26 +737,51 @@ struct ContentView: View {
 
     var homeScreenPage: some View {
         ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 22) {
-                ForEach(homeApps) { app in
-                    Button { AppScanner.shared.launch(bundleID: app.bundleID) } label: {
-                        VStack(spacing: 6) {
-                            ThemedAppIcon(bundleID: app.bundleID, fallbackName: app.name, theme: iconTheme, tintColor: activeTintColor, useiOS27Art: useiOS27Redesigns, size: 60, cornerRadius: 15)
-                            Text(app.name).font(.caption2).lineLimit(1).foregroundColor(.white)
+            VStack(spacing: 18) {
+                HStack(spacing: 14) {
+                    if let art = music.artwork {
+                        Image(uiImage: art).resizable().scaledToFill().frame(width: 54, height: 54).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(LinearGradient(colors: [.pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 54, height: 54)
+                            .overlay(Image(systemName: "music.note").font(.title3).foregroundColor(.white))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(music.trackTitle).font(.subheadline.bold()).foregroundColor(.white).lineLimit(1)
+                        Text(music.artistName).font(.caption2).foregroundColor(.white.opacity(0.65)).lineLimit(1)
+                    }
+                    Spacer()
+                    HStack(spacing: 16) {
+                        Button { music.previousTrack() } label: { Image(systemName: "backward.fill") }
+                        Button { music.togglePlayPause() } label: { Image(systemName: music.isPlaying ? "pause.fill" : "play.fill").font(.title3) }
+                        Button { music.nextTrack() } label: { Image(systemName: "forward.fill") }
+                    }.font(.subheadline).foregroundColor(.white)
+                }
+                .padding(14).background(widgetBackground).clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .padding(.horizontal, 18)
+
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 22) {
+                    ForEach(homeApps) { app in
+                        Button { AppScanner.shared.launch(bundleID: app.bundleID) } label: {
+                            VStack(spacing: 6) {
+                                ThemedAppIcon(bundleID: app.bundleID, fallbackName: app.name, theme: iconTheme, tintColor: activeTintColor, useiOS27Art: useiOS27Redesigns, size: 60, cornerRadius: 15)
+                                Text(app.name).font(.caption2).lineLimit(1).foregroundColor(.white)
+                            }
+                        }
+                        .contextMenu {
+                            Button { showCustomizeSheet = true } label: { Label("Edit Home Screen & Wallpaper", systemImage: "paintbrush") }
+                            Button(role: .destructive) { removeAppFromHome(app) } label: { Label("Remove from Home Screen", systemImage: "minus.circle") }
                         }
                     }
-                    .contextMenu {
-                        Button { showCustomizeSheet = true } label: { Label("Edit Home Screen & Wallpaper", systemImage: "paintbrush") }
-                        Button(role: .destructive) { removeAppFromHome(app) } label: { Label("Remove from Home Screen", systemImage: "minus.circle") }
+                    Button { withAnimation { currentPage = 2 } } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: "plus").font(.title2.bold()).foregroundColor(.white.opacity(0.9)).frame(width: 60, height: 60).background(.ultraThinMaterial).clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            Text("Add Apps").font(.caption2).foregroundColor(.white.opacity(0.85))
+                        }
                     }
-                }
-                Button { withAnimation { currentPage = 2 } } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: "plus").font(.title2.bold()).foregroundColor(.white.opacity(0.9)).frame(width: 60, height: 60).background(.ultraThinMaterial).clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                        Text("Add Apps").font(.caption2).foregroundColor(.white.opacity(0.85))
-                    }
-                }
-            }.padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 160)
+                }.padding(.horizontal, 18)
+            }.padding(.top, 10).padding(.bottom, 160)
         }
         .contentShape(Rectangle())
         .onLongPressGesture(minimumDuration: 0.5) {
@@ -805,17 +885,9 @@ struct ContentView: View {
         }
     }
 
-    func addAppToHome(_ app: InstalledApp) {
-        if !homeApps.contains(app) { homeApps.append(app); saveHomeApps() }
-    }
-
-    func removeAppFromHome(_ app: InstalledApp) {
-        homeApps.removeAll { $0.id == app.id }; saveHomeApps()
-    }
-
-    func saveHomeApps() {
-        if let encoded = try? JSONEncoder().encode(homeApps) { UserDefaults.standard.set(encoded, forKey: homeStorageKey) }
-    }
+    func addAppToHome(_ app: InstalledApp) { if !homeApps.contains(app) { homeApps.append(app); saveHomeApps() } }
+    func removeAppFromHome(_ app: InstalledApp) { homeApps.removeAll { $0.id == app.id }; saveHomeApps() }
+    func saveHomeApps() { if let encoded = try? JSONEncoder().encode(homeApps) { UserDefaults.standard.set(encoded, forKey: homeStorageKey) } }
 
     func savePreferences() {
         UserDefaults.standard.set(iconTheme.rawValue, forKey: themeStorageKey)
