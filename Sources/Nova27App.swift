@@ -97,7 +97,6 @@ final class NowPlayingManager: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshState() }
     }
 }
-
 final class AppScanner: ObservableObject {
     static let shared = AppScanner()
     private var iconCache: [String: UIImage] = [:]
@@ -315,12 +314,12 @@ struct ContentView: View {
     @State private var allInstalledApps: [InstalledApp] = []
     @State private var homeApps: [InstalledApp] = []
 
-    private let homeStorageKey = "Nova27_SavedHomeApps_v18"
-    private let themeStorageKey = "Nova27_IconTheme_v18"
-    private let hueStorageKey = "Nova27_TintHue_v18"
-    private let redesignStorageKey = "Nova27_Use27Icons_v18"
-    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v18"
-    private let islandStorageKey = "Nova27_ShowIsland_v18"
+    private let homeStorageKey = "Nova27_SavedHomeApps_v20"
+    private let themeStorageKey = "Nova27_IconTheme_v20"
+    private let hueStorageKey = "Nova27_TintHue_v20"
+    private let redesignStorageKey = "Nova27_Use27Icons_v20"
+    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v20"
+    private let islandStorageKey = "Nova27_ShowIsland_v20"
 
     let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -553,7 +552,6 @@ struct ContentView: View {
             }
         })
     }
-
     var controlCenterOverlay: some View {
         ZStack {
             Color.black.opacity(0.35).ignoresSafeArea().onTapGesture {
@@ -694,6 +692,7 @@ struct ContentView: View {
             }
         )
     }
+
     var widgetsPage: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -753,7 +752,6 @@ struct ContentView: View {
             }.padding(.top, 8)
         }
     }
-
     var homeScreenPage: some View {
         ScrollView {
             VStack(spacing: 18) {
@@ -813,7 +811,7 @@ struct ContentView: View {
         VStack(spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundColor(.white.opacity(0.75))
-                TextField("App Library (\(allInstalledApps.count) Apps)", text: \$searchText).foregroundColor(.white).autocapitalization(.none)
+                TextField("App Library (\(allInstalledApps.count) Apps)", text: $searchText).foregroundColor(.white).autocapitalization(.none)
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill").foregroundColor(.white.opacity(0.6)) }
                 }
@@ -905,7 +903,7 @@ struct ContentView: View {
     }
 
     func addAppToHome(_ app: InstalledApp) { if !homeApps.contains(app) { homeApps.append(app); saveHomeApps() } }
-    func removeAppFromHome(_ app: InstalledApp) { homeApps.removeAll { \$0.id == app.id }; saveHomeApps() }
+    func removeAppFromHome(_ app: InstalledApp) { homeApps.removeAll { $0.id == app.id }; saveHomeApps() }
     func saveHomeApps() { if let encoded = try? JSONEncoder().encode(homeApps) { UserDefaults.standard.set(encoded, forKey: homeStorageKey) } }
 
     func savePreferences() {
@@ -927,67 +925,10 @@ struct ContentView: View {
             homeApps = decoded; return
         }
         let defaults = ["com.apple.camera", "com.apple.mobileslideshow", "com.apple.Maps", "com.apple.Preferences", "com.apple.AppStore", "com.apple.Music", "com.apple.mobilenotes", "com.apple.weather"]
-        homeApps = allInstalledApps.filter { defaults.contains(\$0.bundleID) }
+        homeApps = allInstalledApps.filter { defaults.contains($0.bundleID) }
     }
 }
 
-struct CustomizeHomeSheet: View {
-    let homeApps: [InstalledApp]
-    @Binding var iconTheme: HomeIconTheme
-    @Binding var useiOS27Redesigns: Bool
-    @Binding var showDynamicIsland: Bool
-    @Binding var tintHue: Double
-    @Binding var tintSaturation: Double
-    @Binding var darkWallpaperDim: Bool
-    @Binding var wallpaperPreset: WallpaperPreset
-    @Binding var customWallpaperImage: UIImage?
-    let activeTintColor: Color
-    let onSave: () -> Void
-    @Environment(\.presentationMode) var presentationMode
-    @State private var showPhotoPicker = false
-    @State private var pickedPhoto: UIImage?
-
-    var body: some View {
-        NavigationView {
-            Form {
-                Section("Icon Appearance") {
-                    HStack(spacing: 16) {
-                        Spacer()
-                        ForEach(homeApps.prefix(4)) { app in
-                            ThemedAppIcon(bundleID: app.bundleID, fallbackName: app.name, theme: iconTheme, tintColor: activeTintColor, useiOS27Art: useiOS27Redesigns, size: 54, cornerRadius: 14)
-                        }
-                        Spacer()
-                    }.padding(.vertical, 6)
-
-                    Picker("Style", selection: \$iconTheme) {
-                        ForEach(HomeIconTheme.allCases, id: \.self) { Text(\$0.rawValue).tag(\$0) }
-                    }.pickerStyle(.segmented).onChange(of: iconTheme) { _ in onSave() }
-
-                    Toggle("iOS 27 Redesigned Apple Icons", isOn: \$useiOS27Redesigns).onChange(of: useiOS27Redesigns) { _ in onSave() }
-                    Toggle("Show Dynamic Island", isOn: \$showDynamicIsland).onChange(of: showDynamicIsland) { _ in onSave() }
-
-                    if iconTheme == .tinted {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Tint Hue").font(.caption.bold())
-                            Slider(value: \$tintHue, in: 0...1).accentColor(activeTintColor).onChange(of: tintHue) { _ in onSave() }
-                            Text("Intensity").font(.caption.bold())
-                            Slider(value: \$tintSaturation, in: 0.2...1.0).accentColor(activeTintColor).onChange(of: tintSaturation) { _ in onSave() }
-                        }
-                    }
-                }
-                Section("Wallpaper") {
-                    Picker("Background", selection: \$wallpaperPreset) {
-                        ForEach(WallpaperPreset.allCases, id: \.self) { Text(\$0.rawValue).tag(\$0) }
-                    }.onChange(of: wallpaperPreset) { newVal in
-                        if newVal == .customPhoto && customWallpaperImage == nil { showPhotoPicker = true }
-                        onSave()
-                    }
-                    Button { showPhotoPicker = true } label: { Label("Choose Wallpaper from Photos", systemImage: "photo.on.rectangle.angled") }
-                    Toggle("Dim Wallpaper for Contrast", isOn: \$darkWallpaperDim)
-                }
-            }
-            .navigationTitle("Customize Nova 27").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { presentationMode.wrappedValue.dismiss() } }
 struct CustomizeHomeSheet: View {
     let homeApps: [InstalledApp]
     @Binding var iconTheme: HomeIconTheme
@@ -1182,8 +1123,5 @@ struct ThemedAppIcon: View {
 
     func fallbackGlyph(color: Color) -> some View {
         Text(String(fallbackName.prefix(1)).uppercased()).font(.title2.bold()).foregroundColor(color)
-    }
-}
-        }
     }
 }
