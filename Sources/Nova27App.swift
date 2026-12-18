@@ -1184,3 +1184,6 @@ struct ThemedAppIcon: View {
         Text(String(fallbackName.prefix(1)).uppercased()).font(.title2.bold()).foregroundColor(color)
     }
 }
+        }
+    }
+}
