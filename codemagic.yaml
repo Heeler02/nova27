@@ -1,0 +1,35 @@
+workflows:
+  nova27-trollstore:
+    name: Build Nova 27 TrollStore IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    scripts:
+      - name: Install XcodeGen & ldid
+        script: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen ldid || true
+      - name: Crop White Icon Corners
+        script: |
+          ICON="Assets.xcassets/AppIcon.appiconset/icon_ios_1024x1024.png"
+          if [ -f "$ICON" ]; then
+            sips -s format png -c 800 800 "$ICON" --out "$ICON"
+            sips -z 1024 1024 "$ICON" --out "$ICON"
+          fi
+      - name: Generate & Build Unsigned App
+        script: |
+          xcodegen generate
+          xcodebuild -project Nova27.xcodeproj \
+            -scheme Nova27 \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CONFIGURATION_BUILD_DIR=build
+      - name: Sign for TrollStore & Package IPA
+        script: |
+          ldid -Sentitlements.plist build/Nova27.app/Nova27
+          mkdir -p Payload
+          cp -r build/Nova27.app Payload/
+          zip -r Nova27.ipa Payload
+    artifacts:
+      - Nova27.ipa
