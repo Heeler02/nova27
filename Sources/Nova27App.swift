@@ -250,7 +250,7 @@ struct ContentView: View {
     private let wallpaperPresetKey = "Nova27_WallpaperPreset_v13"
     private let islandStorageKey = "Nova27_ShowIsland_v13"
 
-       let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+          @State private var timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
 
     var activeTintColor: Color { Color(hue: tintHue, saturation: tintSaturation, brightness: 1.0) }
