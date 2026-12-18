@@ -30,82 +30,77 @@ struct InstalledApp: Identifiable, Codable, Equatable {
 final class NowPlayingManager: ObservableObject {
     static let shared = NowPlayingManager()
 
+    final class NowPlayingManager: ObservableObject {
+    static let shared = NowPlayingManager()
+
     @Published var isPlaying: Bool = false
     @Published var trackTitle: String = "Not Playing"
-    @Published var artistName: String = "Apple Music"
+    @Published var artistName: String = "Media"
     @Published var artwork: UIImage? = nil
-    private var initialized = false
 
-    func startIfAuthorized() {
-        let status = MPMediaLibrary.authorizationStatus()
-        if status == .authorized {
-            setupPlayer()
-        } else if status == .notDetermined {
-            MPMediaLibrary.requestAuthorization { newStatus in
-                if newStatus == .authorized {
-                    DispatchQueue.main.async { self.setupPlayer() }
-                }
+    private var mrBundle: CFBundle?
+    private var getInfoFn: (@convention(c) (DispatchQueue, @escaping ([String: Any]) -> Void) -> Void)?
+    private var getPlayingFn: (@convention(c) (DispatchQueue, @escaping (Bool) -> Void) -> Void)?
+    private var sendCmdFn: (@convention(c) (UInt32, UnsafeRawPointer?) -> Bool)?
+
+    init() {
+        let url = URL(fileURLWithPath: "/System/Library/PrivateFrameworks/MediaRemote.framework") as CFURL
+        if let bundle = CFBundleCreate(kCFAllocatorDefault, url) {
+            mrBundle = bundle
+            if let p1 = CFBundleGetFunctionPointerForName(bundle, "MRMediaRemoteGetNowPlayingInfo" as CFString) {
+                getInfoFn = unsafeBitCast(p1, to: (@convention(c) (DispatchQueue, @escaping ([String: Any]) -> Void) -> Void).self)
+            }
+            if let p2 = CFBundleGetFunctionPointerForName(bundle, "MRMediaRemoteGetNowPlayingApplicationIsPlaying" as CFString) {
+                getPlayingFn = unsafeBitCast(p2, to: (@convention(c) (DispatchQueue, @escaping (Bool) -> Void) -> Void).self)
+            }
+            if let p3 = CFBundleGetFunctionPointerForName(bundle, "MRMediaRemoteSendCommand" as CFString) {
+                sendCmdFn = unsafeBitCast(p3, to: (@convention(c) (UInt32, UnsafeRawPointer?) -> Bool).self)
             }
         }
     }
 
-    private func setupPlayer() {
-        guard !initialized else { refreshState(); return }
-        initialized = true
-        let player = MPMusicPlayerController.systemMusicPlayer
-        player.beginGeneratingPlaybackNotifications()
-        NotificationCenter.default.addObserver(self, selector: #selector(refreshState), name: .MPMusicPlayerControllerPlaybackStateDidChange, object: player)
-        NotificationCenter.default.addObserver(self, selector: #selector(refreshState), name: .MPMusicPlayerControllerNowPlayingItemDidChange, object: player)
+    func startIfAuthorized() {
         refreshState()
     }
 
-    @objc func refreshState() {
-        guard initialized else { return }
-        let player = MPMusicPlayerController.systemMusicPlayer
-        DispatchQueue.main.async {
-            self.isPlaying = (player.playbackState == .playing)
-            if let item = player.nowPlayingItem {
-                self.trackTitle = item.title ?? "Unknown Track"
-                self.artistName = item.artist ?? "Apple Music"
-                self.artwork = item.artwork?.image(at: CGSize(width: 240, height: 240))
+    func refreshState() {
+        getPlayingFn?(DispatchQueue.main) { [weak self] playing in
+            self?.isPlaying = playing
+        }
+        getInfoFn?(DispatchQueue.main) { [weak self] info in
+            guard let self = self else { return }
+            if let title = info["kMRMediaRemoteNowPlayingInfoTitle"] as? String, !title.isEmpty {
+                self.trackTitle = title
+                self.artistName = (info["kMRMediaRemoteNowPlayingInfoArtist"] as? String) ?? "Playing"
+                if let artData = info["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data,
+                   let img = UIImage(data: artData) {
+                    self.artwork = img
+                } else {
+                    self.artwork = nil
+                }
             } else {
                 self.trackTitle = "Not Playing"
-                self.artistName = "Apple Music"
+                self.artistName = "Apple Music & YouTube"
                 self.artwork = nil
             }
         }
     }
 
     func togglePlayPause() {
-        guard initialized else {
-            startIfAuthorized()
-            AppScanner.shared.launch(bundleID: "com.apple.Music")
-            return
-        }
-        let player = MPMusicPlayerController.systemMusicPlayer
-        if player.playbackState == .playing {
-            player.pause()
-        } else if player.nowPlayingItem != nil {
-            player.play()
-        } else {
-            AppScanner.shared.launch(bundleID: "com.apple.Music")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.refreshState() }
+        _ = sendCmdFn?(2, nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshState() }
     }
 
     func nextTrack() {
-        guard initialized else { return }
-        MPMusicPlayerController.systemMusicPlayer.skipToNextItem()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.refreshState() }
+        _ = sendCmdFn?(4, nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshState() }
     }
 
     func previousTrack() {
-        guard initialized else { return }
-        MPMusicPlayerController.systemMusicPlayer.skipToPreviousItem()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.refreshState() }
+        _ = sendCmdFn?(5, nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshState() }
     }
 }
-
 final class AppScanner: ObservableObject {
     static let shared = AppScanner()
     private var iconCache: [String: UIImage] = [:]
