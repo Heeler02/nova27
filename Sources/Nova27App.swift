@@ -29,14 +29,30 @@ struct InstalledApp: Identifiable, Codable, Equatable {
 
 final class NowPlayingManager: ObservableObject {
     static let shared = NowPlayingManager()
-    private let player = MPMusicPlayerController.systemMusicPlayer
 
     @Published var isPlaying: Bool = false
     @Published var trackTitle: String = "Not Playing"
     @Published var artistName: String = "Apple Music"
     @Published var artwork: UIImage? = nil
+    private var initialized = false
 
-    init() {
+    func startIfAuthorized() {
+        let status = MPMediaLibrary.authorizationStatus()
+        if status == .authorized {
+            setupPlayer()
+        } else if status == .notDetermined {
+            MPMediaLibrary.requestAuthorization { newStatus in
+                if newStatus == .authorized {
+                    DispatchQueue.main.async { self.setupPlayer() }
+                }
+            }
+        }
+    }
+
+    private func setupPlayer() {
+        guard !initialized else { refreshState(); return }
+        initialized = true
+        let player = MPMusicPlayerController.systemMusicPlayer
         player.beginGeneratingPlaybackNotifications()
         NotificationCenter.default.addObserver(self, selector: #selector(refreshState), name: .MPMusicPlayerControllerPlaybackStateDidChange, object: player)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshState), name: .MPMusicPlayerControllerNowPlayingItemDidChange, object: player)
@@ -44,9 +60,11 @@ final class NowPlayingManager: ObservableObject {
     }
 
     @objc func refreshState() {
+        guard initialized else { return }
+        let player = MPMusicPlayerController.systemMusicPlayer
         DispatchQueue.main.async {
-            self.isPlaying = (self.player.playbackState == .playing)
-            if let item = self.player.nowPlayingItem {
+            self.isPlaying = (player.playbackState == .playing)
+            if let item = player.nowPlayingItem {
                 self.trackTitle = item.title ?? "Unknown Track"
                 self.artistName = item.artist ?? "Apple Music"
                 self.artwork = item.artwork?.image(at: CGSize(width: 240, height: 240))
@@ -59,6 +77,12 @@ final class NowPlayingManager: ObservableObject {
     }
 
     func togglePlayPause() {
+        guard initialized else {
+            startIfAuthorized()
+            AppScanner.shared.launch(bundleID: "com.apple.Music")
+            return
+        }
+        let player = MPMusicPlayerController.systemMusicPlayer
         if player.playbackState == .playing {
             player.pause()
         } else if player.nowPlayingItem != nil {
@@ -70,12 +94,14 @@ final class NowPlayingManager: ObservableObject {
     }
 
     func nextTrack() {
-        player.skipToNextItem()
+        guard initialized else { return }
+        MPMusicPlayerController.systemMusicPlayer.skipToNextItem()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.refreshState() }
     }
 
     func previousTrack() {
-        player.skipToPreviousItem()
+        guard initialized else { return }
+        MPMusicPlayerController.systemMusicPlayer.skipToPreviousItem()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.refreshState() }
     }
 }
@@ -297,12 +323,12 @@ struct ContentView: View {
     @State private var allInstalledApps: [InstalledApp] = []
     @State private var homeApps: [InstalledApp] = []
 
-    private let homeStorageKey = "Nova27_SavedHomeApps_v16"
-    private let themeStorageKey = "Nova27_IconTheme_v16"
-    private let hueStorageKey = "Nova27_TintHue_v16"
-    private let redesignStorageKey = "Nova27_Use27Icons_v16"
-    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v16"
-    private let islandStorageKey = "Nova27_ShowIsland_v16"
+    private let homeStorageKey = "Nova27_SavedHomeApps_v17"
+    private let themeStorageKey = "Nova27_IconTheme_v17"
+    private let hueStorageKey = "Nova27_TintHue_v17"
+    private let redesignStorageKey = "Nova27_Use27Icons_v17"
+    private let wallpaperPresetKey = "Nova27_WallpaperPreset_v17"
+    private let islandStorageKey = "Nova27_ShowIsland_v17"
 
     let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -383,7 +409,7 @@ struct ContentView: View {
             UIDevice.current.isBatteryMonitoringEnabled = true
             updateBattery()
             reloadApps()
-            music.refreshState()
+            music.startIfAuthorized()
         }
         .onReceive(timer) { now in
             currentTime = now
@@ -911,7 +937,6 @@ struct ContentView: View {
         homeApps = allInstalledApps.filter { defaults.contains($0.bundleID) }
     }
 }
-
 struct CustomizeHomeSheet: View {
     let homeApps: [InstalledApp]
     @Binding var iconTheme: HomeIconTheme
